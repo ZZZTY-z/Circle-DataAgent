@@ -1,0 +1,232 @@
+[
+ {
+  "name": "describe_dataset",
+  "title": "数据集画像",
+  "args": {},
+  "ok": true,
+  "summary": "17898 rows x 19 cols; quality 91/100; targets=['评分', '订单价格', '订单运送时间(min)']; time=订单结束时间",
+  "tokens": 934
+ },
+ {
+  "name": "quality_report",
+  "title": "数据质量检查",
+  "args": {},
+  "ok": true,
+  "summary": "quality score 91/100, 1 issues",
+  "tokens": 499
+ },
+ {
+  "name": "sql_query",
+  "title": "SQL 查询",
+  "args": {
+   "sql": "SELECT 评分, COUNT(*) AS n FROM data GROUP BY 评分 ORDER BY 评分"
+  },
+  "ok": true,
+  "summary": "SQL returned 11 aggregate rows, 2 columns",
+  "tokens": 169
+ },
+ {
+  "name": "sql_query",
+  "title": "SQL 查询",
+  "args": {
+   "sql": "SELECT CASE WHEN 评分=0 THEN '评分0' WHEN 评分 BETWEEN 1 AND 5 THEN '评分1-5' ELSE '评分>5' END AS grp, COUNT(*) AS n, SUM(CASE WHEN 评价数量 IS NULL THEN 1 ELSE 0 END) AS n_missing_reviews, ROUND(AVG(CASE WHEN 评价数量 IS NULL THEN 1 ELSE 0 END),3) AS miss_rate, ROUND(AVG(订单价格),1) AS avg_price, ROUND(AVG(订单运送时间(min)),1) AS avg_time FROM data GROUP BY 1 ORDER BY 1"
+  },
+  "ok": false,
+  "summary": "ValueError: SQL 执行失败：Catalog Error: Scalar Function with name 订单运送时间 does not exist!；请检查列名是否用双引号包裹（含括号/空格/中文的列名必须加引号），并确认聚合结果列有别名（如 COUNT(*) AS n）",
+  "tokens": 81
+ },
+ {
+  "name": "time_drift",
+  "title": "时间漂移检查",
+  "args": {
+   "time_column": "订单结束时间",
+   "target": "评分",
+   "period": "month"
+  },
+  "ok": true,
+  "summary": "评分 均值随时间：2025-06 2.93 -> 2025-12 2.8；kruskal-wallis p=6.77e-09；漂移=否",
+  "tokens": 331
+ },
+ {
+  "name": "sql_query",
+  "title": "SQL 查询",
+  "args": {
+   "sql": "SELECT CASE WHEN 评分=0 THEN '评分0' WHEN 评分 BETWEEN 1 AND 5 THEN '评分1-5' ELSE '评分>5' END AS grp, COUNT(*) AS n, SUM(CASE WHEN 评价数量 IS NULL THEN 1 ELSE 0 END) AS n_missing_rev, ROUND(AVG(CASE WHEN 评价数量 IS NULL THEN 1 ELSE 0 END),3) AS miss_rate, ROUND(AVG(订单价格),1) AS avg_price, ROUND(AVG(\"订单运送时间(min)\"),1) AS avg_deliv, ROUND(AVG(浏览人数),1) AS avg_view FROM data GROUP BY 1 ORDER BY 1"
+  },
+  "ok": true,
+  "summary": "SQL returned 3 aggregate rows, 7 columns",
+  "tokens": 191
+ },
+ {
+  "name": "clean_data",
+  "title": "数据清洗（生成副本）",
+  "args": {
+   "missing": "drop_rows",
+   "duplicates": false,
+   "drop_constant": false,
+   "outlier": "none",
+   "columns": [
+    "评价数量"
+   ],
+   "copy_name": "已评价样本"
+  },
+  "ok": true,
+  "summary": "已生成清洗副本「已评价样本」：质量分 91 → 88；17,898 → 15,494 行；删除含缺失行 2,404 行",
+  "tokens": 384
+ },
+ {
+  "name": "sql_query",
+  "title": "SQL 查询",
+  "args": {
+   "sql": "SELECT 营业状态, COUNT(*) AS n, ROUND(AVG(评分),3) AS mean_score FROM data WHERE 评分 BETWEEN 1 AND 5 GROUP BY 1 ORDER BY n DESC"
+  },
+  "ok": true,
+  "summary": "SQL returned 2 aggregate rows, 3 columns",
+  "tokens": 157
+ },
+ {
+  "name": "compare_groups",
+  "title": "组间差异检验",
+  "args": {
+   "value_column": "评分",
+   "group_column": "订单平台"
+  },
+  "ok": true,
+  "summary": "Kruskal-Wallis: p=0.772, epsilon_squared=-9.56e-05, groups=3",
+  "tokens": 195
+ },
+ {
+  "name": "compare_groups",
+  "title": "组间差异检验",
+  "args": {
+   "value_column": "评分",
+   "group_column": "会员等级"
+  },
+  "ok": true,
+  "summary": "Kruskal-Wallis: p=0.516, epsilon_squared=-5.2e-05, groups=9",
+  "tokens": 352
+ },
+ {
+  "name": "sql_query",
+  "title": "SQL 查询",
+  "args": {
+   "sql": "SELECT '早中晚' AS dim, \"下单时间（早中晚）\" AS grp, COUNT(*) AS n, ROUND(AVG(评分),3) AS mean_score FROM data WHERE 评分 BETWEEN 1 AND 5 GROUP BY 1,2 UNION ALL SELECT '性别', 性别, COUNT(*), ROUND(AVG(评分),3) FROM data WHERE 评分 BETWEEN 1 AND 5 GROUP BY 1,2 UNION ALL SELECT '支付', 支付类型, COUNT(*), ROUND(AVG(评分),3) FROM data WHERE 评分 BETWEEN 1 AND 5 GROUP BY 1,2 ORDER BY dim, n DESC"
+  },
+  "ok": true,
+  "summary": "SQL returned 13 aggregate rows, 4 columns",
+  "tokens": 228
+ },
+ {
+  "name": "correlation_matrix",
+  "title": "相关性矩阵",
+  "args": {
+   "columns": [
+    "评分",
+    "订单运送时间(min)",
+    "订单价格",
+    "浏览人数",
+    "用户等级",
+    "评价数量"
+   ],
+   "method": "spearman"
+  },
+  "ok": true,
+  "summary": "spearman correlations for 6 columns; strongest 评分~评价数量 r=0.631",
+  "tokens": 190
+ },
+ {
+  "name": "compare_groups",
+  "title": "组间差异检验",
+  "args": {
+   "value_column": "评分",
+   "group_column": "订单类型"
+  },
+  "ok": true,
+  "summary": "Kruskal-Wallis: p=0.128, epsilon_squared=0.000392, groups=15",
+  "tokens": 439
+ },
+ {
+  "name": "compare_models",
+  "title": "多模型对比",
+  "args": {
+   "target": "评分",
+   "features": [
+    "订单运送时间(min)",
+    "订单价格",
+    "浏览人数",
+    "用户等级",
+    "订单平台",
+    "支付类型",
+    "会员等级",
+    "订单类型",
+    "星期",
+    "下单时间（早中晚）",
+    "性别",
+    "营业状态"
+   ],
+   "task": "regression",
+   "models": [
+    "ols",
+    "tree",
+    "forest"
+   ],
+   "test_size": 0.25
+  },
+  "ok": true,
+  "summary": "compared 3 regression models on 11620/3874 split; best R2=ols: ols R2=0.0331, tree R2=-0.354, forest R2=-0.0134",
+  "tokens": 251
+ },
+ {
+  "name": "plot_permutation_importance",
+  "title": "排列重要性",
+  "args": {
+   "target": "评分",
+   "features": [
+    "评价数量",
+    "订单运送时间(min)",
+    "订单价格",
+    "浏览人数",
+    "用户等级",
+    "订单平台",
+    "会员等级",
+    "订单类型",
+    "下单时间（早中晚）",
+    "星期",
+    "性别",
+    "支付类型"
+   ],
+   "n_repeats": 5,
+   "max_samples": 4000
+  },
+  "ok": true,
+  "summary": "permutation importance: top=评价数量 (0.8698)",
+  "tokens": 277
+ },
+ {
+  "name": "offer_choices",
+  "title": "下一步选项",
+  "args": {
+   "question": "评分的可解释变异只有 3%（可观测特征基本无信号）。下一步你想优先做哪一项？",
+   "options": [
+    {
+     "title": "做「低分订单」二分类模型（推荐）",
+     "description": "把评分≤3 定义为低分（约占有效样本 9%），用 logit/tree/forest 对比 AUC/AP 与正类召回，并做类别平衡与交叉验证，看能否识别可预警的订单。",
+     "prompt": "请把评分≤3 定义为低分订单，在清洗后的「已评价样本」上做二分类建模：对比 logit/tree/forest 的 AUC、AP、正类 precision/recall 与基线，使用 class_weight=balanced 和交叉验证，并做置换重要性复核，最后判断该模型是否可用于风险提示。"
+    },
+    {
+     "title": "刻画 13% 未评价订单，做评价覆盖率分析",
+     "description": "0 分占位订单有 93% 没有评价数量，是唯一明确的可操作抓手；分析覆盖率在平台、时段、会员、营业状态间的差异。",
+     "prompt": "请分析为什么有 13% 的订单形成 0 分占位（未评价）：按订单平台、下单时段、星期、会员等级、营业状态、订单价格分箱、配送时长分箱统计未评价比例，并用卡方检验找出差异最大的维度。"
+    },
+    {
+     "title": "用时间外切分复核模型稳定性",
+     "description": "样本 78% 集中在 2025 年 11 月，且当前只有单次随机切分；用 split=time 做时间外验证可确认 R²=0.033 不是切分偶然。",
+     "prompt": "请用 split=time、time_column=订单结束时间 重跑回归模型对比（ols/tree/forest），与随机切分结果对照，并检查是否存在时间漂移或样本集中导致的不稳定。"
+    }
+   ]
+  },
+  "ok": true,
+  "summary": "offered 3 next steps",
+  "tokens": 109
+ }
+]

@@ -1,0 +1,33 @@
+appId: com.dataagent.desktop
+productName: DataAgent
+directories:
+  output: release
+files:
+  - out/**/*
+  - package.json
+  - '!node_modules/**/*'
+  - '!**/*.map'
+extraResources:
+  - from: ../backend/dist/dataagent-sidecar
+    to: backend
+  - from: build/icon.ico
+    to: icon.ico
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: DataAgent-${version}-${arch}.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  createDesktopShortcut: true
+mac:
+  target:
+    - dmg
+  category: public.app-category.productivity
+linux:
+  target:
+    - AppImage

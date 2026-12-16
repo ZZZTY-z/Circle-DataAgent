@@ -1,0 +1,78 @@
+{
+  "run_id": "69a0ec9dd607",
+  "dataset_id": "28eb07970fad",
+  "dataset_name": "外卖平台门店订单数据",
+  "rows": 17898,
+  "cols": 19,
+  "message": "这是我们外卖平台门店的订单数据，帮我分析影响评分的关键因素，并给出可执行的改进建议。",
+  "duration_s": 98.5,
+  "tools": 16,
+  "tool_names": [
+    "describe_dataset",
+    "quality_report",
+    "sql_query",
+    "sql_query",
+    "time_drift",
+    "sql_query",
+    "clean_data",
+    "sql_query",
+    "compare_groups",
+    "compare_groups",
+    "sql_query",
+    "correlation_matrix",
+    "compare_groups",
+    "compare_models",
+    "plot_permutation_importance",
+    "offer_choices"
+  ],
+  "tool_errors": 1,
+  "response_chars": 2639,
+  "tokens": 226956,
+  "errors": [],
+  "done": true,
+  "trace_entries": 16,
+  "audit_entries": 26,
+  "privacy_level": "aggregate",
+  "code_snapshot": {
+    "dataagent/agent/graph.py": "d01a526796194eb61e68bd5acc8e540a9dc2846f15d7f874ef63ed927dd0c54c",
+    "dataagent/agent/prompts.py": "1bfb48a19067482bd1447fbef5c213eeeac4fd24cea7302b16c585aa04621ad1",
+    "dataagent/privacy.py": "ab0b99514fefec445041e86c607d7567376fc724d4441ef950143a011db6ca24",
+    "dataagent/profiling.py": "1ab54adb0d7b44aa87811c33fc36f9cb696e2476a66fe5922194d4aa805ac112",
+    "dataagent/tools/data_tools.py": "11ee281e032e4aa711f6ea66ed8aecb95755729cb5a209fc4360317ad6a1f738",
+    "dataagent/tools/stats_tools.py": "6db6982e2633366f7e89e06e0fc8586c92087d202daed06351d600a60a962750",
+    "dataagent/tools/model_tools.py": "89a103468124333c87411fe9d25ec0809a85027ecf1199c86a72c7178592c51d",
+    "dataagent/sidecar.py": "eba58c5cb968dd1efac02471f0b7cfc253750fe7ba71b5a24a52d62ee556c21d"
+  },
+  "audit_chain_ok": true,
+  "audit_chain_records": 26,
+  "audit_chain_error": "",
+  "audit_kinds": {
+    "digest": 10,
+    "tool": 16
+  },
+  "sql_rows_returned": [
+    10,
+    null,
+    3,
+    2,
+    10
+  ],
+  "tools_with_data_value_touched": [
+    "compare_groups",
+    "describe_dataset",
+    "plot_permutation_importance",
+    "sql_query"
+  ],
+  "trace_tools": {
+    "sql_query": 5,
+    "compare_groups": 3,
+    "correlation_matrix": 1,
+    "compare_models": 1,
+    "plot_permutation_importance": 1,
+    "offer_choices": 1,
+    "describe_dataset": 1,
+    "quality_report": 1,
+    "time_drift": 1,
+    "clean_data": 1
+  }
+}

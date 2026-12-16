@@ -1,0 +1,964 @@
+{
+ "dataset_id": "28eb07970fad",
+ "name": "外卖平台门店订单数据",
+ "rows": 17898,
+ "cols": 19,
+ "memory_mb": 4.08,
+ "duplicate_rows": 0,
+ "columns": [
+  {
+   "name": "性别",
+   "dtype": "categorical",
+   "role": "feature",
+   "missing": 0.0,
+   "unique": 3,
+   "n": 17898,
+   "mean": null,
+   "std": null,
+   "min": null,
+   "q1": null,
+   "median": null,
+   "q3": null,
+   "max": null,
+   "skew": null,
+   "kurtosis": null,
+   "iqr": null,
+   "p5": null,
+   "p95": null,
+   "mad": null,
+   "top_values": [
+    {
+     "value": "保密",
+     "count": 10578,
+     "pct": 59.1
+    },
+    {
+     "value": "男",
+     "count": 5891,
+     "pct": 32.9
+    },
+    {
+     "value": "女",
+     "count": 1429,
+     "pct": 7.98
+    }
+   ],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": []
+  },
+  {
+   "name": "用户等级",
+   "dtype": "numeric",
+   "role": "feature",
+   "missing": 0.0,
+   "unique": 6,
+   "n": 17898,
+   "mean": 5.099,
+   "std": 1.082,
+   "min": 1.823,
+   "q1": 5.0,
+   "median": 5.0,
+   "q3": 6.0,
+   "max": 6.0,
+   "skew": -1.262,
+   "kurtosis": 0.9504,
+   "iqr": 1.0,
+   "p5": 3.0,
+   "p95": 6.0,
+   "mad": 1.0,
+   "top_values": [],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": [
+    "numeric"
+   ]
+  },
+  {
+   "name": "下单时间",
+   "dtype": "datetime",
+   "role": "feature",
+   "missing": 0.0,
+   "unique": 8763,
+   "n": 17898,
+   "mean": null,
+   "std": null,
+   "min": null,
+   "q1": null,
+   "median": null,
+   "q3": null,
+   "max": null,
+   "skew": null,
+   "kurtosis": null,
+   "iqr": null,
+   "p5": null,
+   "p95": null,
+   "mad": null,
+   "top_values": [],
+   "date_min": "2025-06-27",
+   "date_max": "2025-12-01",
+   "is_pii": false,
+   "sensitive": false,
+   "flags": []
+  },
+  {
+   "name": "地区",
+   "dtype": "categorical",
+   "role": "feature",
+   "missing": 0.0,
+   "unique": 82,
+   "n": 17898,
+   "mean": null,
+   "std": null,
+   "min": null,
+   "q1": null,
+   "median": null,
+   "q3": null,
+   "max": null,
+   "skew": null,
+   "kurtosis": null,
+   "iqr": null,
+   "p5": null,
+   "p95": null,
+   "mad": null,
+   "top_values": [
+    {
+     "value": "广东",
+     "count": 2697,
+     "pct": 15.1
+    },
+    {
+     "value": "江苏",
+     "count": 1362,
+     "pct": 7.61
+    },
+    {
+     "value": "浙江",
+     "count": 1205,
+     "pct": 6.73
+    },
+    {
+     "value": "山东",
+     "count": 1100,
+     "pct": 6.15
+    },
+    {
+     "value": "上海",
+     "count": 963,
+     "pct": 5.38
+    },
+    {
+     "value": "四川",
+     "count": 899,
+     "pct": 5.02
+    },
+    {
+     "value": "河南",
+     "count": 832,
+     "pct": 4.65
+    },
+    {
+     "value": "北京",
+     "count": 735,
+     "pct": 4.11
+    }
+   ],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": []
+  },
+  {
+   "name": "浏览人数",
+   "dtype": "numeric",
+   "role": "feature",
+   "missing": 0.0,
+   "unique": 460,
+   "n": 17898,
+   "mean": 36.39,
+   "std": 307.2,
+   "min": 0.0,
+   "q1": 0.0,
+   "median": 1.0,
+   "q3": 2.0,
+   "max": 4806.0,
+   "skew": 12.91,
+   "kurtosis": 181.6,
+   "iqr": 2.0,
+   "p5": 0.0,
+   "p95": 39.0,
+   "mad": 1.0,
+   "top_values": [],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": [
+    "numeric",
+    "heavy_tail"
+   ]
+  },
+  {
+   "name": "店铺名字",
+   "dtype": "categorical",
+   "role": "feature",
+   "missing": 0.0,
+   "unique": 17525,
+   "n": 17898,
+   "mean": null,
+   "std": null,
+   "min": null,
+   "q1": null,
+   "median": null,
+   "q3": null,
+   "max": null,
+   "skew": null,
+   "kurtosis": null,
+   "iqr": null,
+   "p5": null,
+   "p95": null,
+   "mad": null,
+   "top_values": [
+    {
+     "value": "沙县小吃",
+     "count": 17,
+     "pct": 0.095
+    },
+    {
+     "value": "店铺名字",
+     "count": 14,
+     "pct": 0.0782
+    },
+    {
+     "value": "兰州拉面",
+     "count": 13,
+     "pct": 0.0726
+    },
+    {
+     "value": "兰州牛肉面",
+     "count": 9,
+     "pct": 0.0503
+    },
+    {
+     "value": "江西小炒",
+     "count": 8,
+     "pct": 0.0447
+    },
+    {
+     "value": "山东杂粮煎饼",
+     "count": 6,
+     "pct": 0.0335
+    },
+    {
+     "value": "红烧牛肉面",
+     "count": 6,
+     "pct": 0.0335
+    },
+    {
+     "value": "面老爹包子铺",
+     "count": 6,
+     "pct": 0.0335
+    }
+   ],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": [
+    "high_cardinality"
+   ]
+  },
+  {
+   "name": "营业状态",
+   "dtype": "categorical",
+   "role": "feature",
+   "missing": 0.0,
+   "unique": 8,
+   "n": 17898,
+   "mean": null,
+   "std": null,
+   "min": null,
+   "q1": null,
+   "median": null,
+   "q3": null,
+   "max": null,
+   "skew": null,
+   "kurtosis": null,
+   "iqr": null,
+   "p5": null,
+   "p95": null,
+   "mad": null,
+   "top_values": [
+    {
+     "value": "正常营业",
+     "count": 17059,
+     "pct": 95.3
+    },
+    {
+     "value": "(尚未营业)",
+     "count": 388,
+     "pct": 2.17
+    },
+    {
+     "value": "暂停营业",
+     "count": 246,
+     "pct": 1.37
+    },
+    {
+     "value": "0",
+     "count": 135,
+     "pct": 0.754
+    },
+    {
+     "value": "3.5",
+     "count": 42,
+     "pct": 0.235
+    },
+    {
+     "value": "3",
+     "count": 14,
+     "pct": 0.0782
+    },
+    {
+     "value": "营业状态",
+     "count": 13,
+     "pct": 0.0726
+    },
+    {
+     "value": "评价",
+     "count": 1,
+     "pct": 0.00559
+    }
+   ],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": []
+  },
+  {
+   "name": "评分",
+   "dtype": "numeric",
+   "role": "target",
+   "missing": 0.0,
+   "unique": 11,
+   "n": 17898,
+   "mean": 3.242,
+   "std": 1.333,
+   "min": 0.0,
+   "q1": 3.5,
+   "median": 3.5,
+   "q3": 4.0,
+   "max": 8.0,
+   "skew": -1.671,
+   "kurtosis": 1.808,
+   "iqr": 0.5,
+   "p5": 0.0,
+   "p95": 4.5,
+   "mad": 0.5,
+   "top_values": [],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": [
+    "numeric"
+   ]
+  },
+  {
+   "name": "评价数量",
+   "dtype": "numeric",
+   "role": "feature",
+   "missing": 0.134,
+   "unique": 3901,
+   "n": 15494,
+   "mean": 1423.0,
+   "std": 2713.0,
+   "min": 1.0,
+   "q1": 31.0,
+   "median": 219.0,
+   "q3": 1335.0,
+   "max": 12590.0,
+   "skew": 2.686,
+   "kurtosis": 6.956,
+   "iqr": 1304.0,
+   "p5": 2.0,
+   "p95": 7894.0,
+   "mad": 213.0,
+   "top_values": [],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": [
+    "numeric",
+    "outliers",
+    "heavy_tail"
+   ]
+  },
+  {
+   "name": "订单价格",
+   "dtype": "numeric",
+   "role": "target",
+   "missing": 0.0,
+   "unique": 93,
+   "n": 17898,
+   "mean": 54.08,
+   "std": 26.86,
+   "min": 8.0,
+   "q1": 31.0,
+   "median": 54.0,
+   "q3": 77.0,
+   "max": 100.0,
+   "skew": -0.002861,
+   "kurtosis": -1.205,
+   "iqr": 46.0,
+   "p5": 12.0,
+   "p95": 96.0,
+   "mad": 23.0,
+   "top_values": [],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": [
+    "numeric"
+   ]
+  },
+  {
+   "name": "订单内容",
+   "dtype": "categorical",
+   "role": "feature",
+   "missing": 0.0,
+   "unique": 15412,
+   "n": 17898,
+   "mean": null,
+   "std": null,
+   "min": null,
+   "q1": null,
+   "median": null,
+   "q3": null,
+   "max": null,
+   "skew": null,
+   "kurtosis": null,
+   "iqr": null,
+   "p5": null,
+   "p95": null,
+   "mad": null,
+   "top_values": [
+    {
+     "value": "招牌菜",
+     "count": 726,
+     "pct": 4.06
+    },
+    {
+     "value": "推荐菜",
+     "count": 45,
+     "pct": 0.251
+    },
+    {
+     "value": "人气菜品",
+     "count": 35,
+     "pct": 0.196
+    },
+    {
+     "value": "特色菜",
+     "count": 34,
+     "pct": 0.19
+    },
+    {
+     "value": "招牌套餐",
+     "count": 27,
+     "pct": 0.151
+    },
+    {
+     "value": "经典菜品",
+     "count": 22,
+     "pct": 0.123
+    },
+    {
+     "value": "工作餐",
+     "count": 19,
+     "pct": 0.106
+    },
+    {
+     "value": "便当",
+     "count": 17,
+     "pct": 0.095
+    }
+   ],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": [
+    "high_cardinality"
+   ]
+  },
+  {
+   "name": "订单结束时间",
+   "dtype": "datetime",
+   "role": "time",
+   "missing": 0.0,
+   "unique": 8867,
+   "n": 17898,
+   "mean": null,
+   "std": null,
+   "min": null,
+   "q1": null,
+   "median": null,
+   "q3": null,
+   "max": null,
+   "skew": null,
+   "kurtosis": null,
+   "iqr": null,
+   "p5": null,
+   "p95": null,
+   "mad": null,
+   "top_values": [],
+   "date_min": "2025-06-27",
+   "date_max": "2025-12-01",
+   "is_pii": false,
+   "sensitive": false,
+   "flags": []
+  },
+  {
+   "name": "订单平台",
+   "dtype": "categorical",
+   "role": "feature",
+   "missing": 0.0,
+   "unique": 3,
+   "n": 17898,
+   "mean": null,
+   "std": null,
+   "min": null,
+   "q1": null,
+   "median": null,
+   "q3": null,
+   "max": null,
+   "skew": null,
+   "kurtosis": null,
+   "iqr": null,
+   "p5": null,
+   "p95": null,
+   "mad": null,
+   "top_values": [
+    {
+     "value": "美团",
+     "count": 5980,
+     "pct": 33.4
+    },
+    {
+     "value": "饿了么",
+     "count": 5980,
+     "pct": 33.4
+    },
+    {
+     "value": "京东",
+     "count": 5938,
+     "pct": 33.2
+    }
+   ],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": []
+  },
+  {
+   "name": "订单类型",
+   "dtype": "categorical",
+   "role": "feature",
+   "missing": 0.0,
+   "unique": 15,
+   "n": 17898,
+   "mean": null,
+   "std": null,
+   "min": null,
+   "q1": null,
+   "median": null,
+   "q3": null,
+   "max": null,
+   "skew": null,
+   "kurtosis": null,
+   "iqr": null,
+   "p5": null,
+   "p95": null,
+   "mad": null,
+   "top_values": [
+    {
+     "value": "普通订单",
+     "count": 14281,
+     "pct": 79.8
+    },
+    {
+     "value": "满减订单",
+     "count": 542,
+     "pct": 3.03
+    },
+    {
+     "value": "限时抢购",
+     "count": 513,
+     "pct": 2.87
+    },
+    {
+     "value": "折扣订单",
+     "count": 490,
+     "pct": 2.74
+    },
+    {
+     "value": "预约单",
+     "count": 376,
+     "pct": 2.1
+    },
+    {
+     "value": "拼好饭",
+     "count": 371,
+     "pct": 2.07
+    },
+    {
+     "value": "神枪手",
+     "count": 316,
+     "pct": 1.77
+    },
+    {
+     "value": "一口价",
+     "count": 261,
+     "pct": 1.46
+    }
+   ],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": []
+  },
+  {
+   "name": "支付类型",
+   "dtype": "categorical",
+   "role": "feature",
+   "missing": 0.0,
+   "unique": 6,
+   "n": 17898,
+   "mean": null,
+   "std": null,
+   "min": null,
+   "q1": null,
+   "median": null,
+   "q3": null,
+   "max": null,
+   "skew": null,
+   "kurtosis": null,
+   "iqr": null,
+   "p5": null,
+   "p95": null,
+   "mad": null,
+   "top_values": [
+    {
+     "value": "支付宝",
+     "count": 4540,
+     "pct": 25.4
+    },
+    {
+     "value": "微信",
+     "count": 4538,
+     "pct": 25.4
+    },
+    {
+     "value": "银行卡",
+     "count": 4416,
+     "pct": 24.7
+    },
+    {
+     "value": "花呗",
+     "count": 1488,
+     "pct": 8.31
+    },
+    {
+     "value": "美团月付",
+     "count": 1485,
+     "pct": 8.3
+    },
+    {
+     "value": "白条",
+     "count": 1431,
+     "pct": 8.0
+    }
+   ],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": []
+  },
+  {
+   "name": "会员等级",
+   "dtype": "categorical",
+   "role": "feature",
+   "missing": 0.0,
+   "unique": 9,
+   "n": 17898,
+   "mean": null,
+   "std": null,
+   "min": null,
+   "q1": null,
+   "median": null,
+   "q3": null,
+   "max": null,
+   "skew": null,
+   "kurtosis": null,
+   "iqr": null,
+   "p5": null,
+   "p95": null,
+   "mad": null,
+   "top_values": [
+    {
+     "value": "钻石会员",
+     "count": 6634,
+     "pct": 37.1
+    },
+    {
+     "value": "黑钻会员",
+     "count": 5477,
+     "pct": 30.6
+    },
+    {
+     "value": "金牌会员",
+     "count": 1988,
+     "pct": 11.1
+    },
+    {
+     "value": "铂金会员",
+     "count": 1309,
+     "pct": 7.31
+    },
+    {
+     "value": "黄金会员",
+     "count": 741,
+     "pct": 4.14
+    },
+    {
+     "value": "银牌会员",
+     "count": 634,
+     "pct": 3.54
+    },
+    {
+     "value": "白银会员",
+     "count": 467,
+     "pct": 2.61
+    },
+    {
+     "value": "铜牌会员",
+     "count": 395,
+     "pct": 2.21
+    }
+   ],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": []
+  },
+  {
+   "name": "订单运送时间(min)",
+   "dtype": "numeric",
+   "role": "target",
+   "missing": 0.0,
+   "unique": 46,
+   "n": 17898,
+   "mean": 37.71,
+   "std": 13.29,
+   "min": 15.0,
+   "q1": 26.0,
+   "median": 38.0,
+   "q3": 49.0,
+   "max": 60.0,
+   "skew": -0.02305,
+   "kurtosis": -1.199,
+   "iqr": 23.0,
+   "p5": 17.0,
+   "p95": 58.0,
+   "mad": 12.0,
+   "top_values": [],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": [
+    "numeric"
+   ]
+  },
+  {
+   "name": "星期",
+   "dtype": "categorical",
+   "role": "feature",
+   "missing": 0.0,
+   "unique": 7,
+   "n": 17898,
+   "mean": null,
+   "std": null,
+   "min": null,
+   "q1": null,
+   "median": null,
+   "q3": null,
+   "max": null,
+   "skew": null,
+   "kurtosis": null,
+   "iqr": null,
+   "p5": null,
+   "p95": null,
+   "mad": null,
+   "top_values": [
+    {
+     "value": "星期六",
+     "count": 6636,
+     "pct": 37.1
+    },
+    {
+     "value": "星期日",
+     "count": 4146,
+     "pct": 23.2
+    },
+    {
+     "value": "星期四",
+     "count": 2471,
+     "pct": 13.8
+    },
+    {
+     "value": "星期五",
+     "count": 2297,
+     "pct": 12.8
+    },
+    {
+     "value": "星期二",
+     "count": 878,
+     "pct": 4.91
+    },
+    {
+     "value": "星期一",
+     "count": 769,
+     "pct": 4.3
+    },
+    {
+     "value": "星期三",
+     "count": 701,
+     "pct": 3.92
+    }
+   ],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": []
+  },
+  {
+   "name": "下单时间（早中晚）",
+   "dtype": "categorical",
+   "role": "feature",
+   "missing": 0.0,
+   "unique": 4,
+   "n": 17898,
+   "mean": null,
+   "std": null,
+   "min": null,
+   "q1": null,
+   "median": null,
+   "q3": null,
+   "max": null,
+   "skew": null,
+   "kurtosis": null,
+   "iqr": null,
+   "p5": null,
+   "p95": null,
+   "mad": null,
+   "top_values": [
+    {
+     "value": "晚餐",
+     "count": 7038,
+     "pct": 39.3
+    },
+    {
+     "value": "午餐",
+     "count": 4919,
+     "pct": 27.5
+    },
+    {
+     "value": "夜宵",
+     "count": 3179,
+     "pct": 17.8
+    },
+    {
+     "value": "早餐",
+     "count": 2762,
+     "pct": 15.4
+    }
+   ],
+   "date_min": null,
+   "date_max": null,
+   "is_pii": false,
+   "sensitive": false,
+   "flags": []
+  }
+ ],
+ "correlations": [
+  {
+   "a": "评分",
+   "b": "评价数量",
+   "value": 0.342,
+   "n": 15494,
+   "method": "pearson"
+  }
+ ],
+ "associations": [
+  {
+   "a": "订单平台",
+   "b": "会员等级",
+   "value": 0.547,
+   "n": 17898,
+   "method": "cramers_v"
+  },
+  {
+   "a": "订单平台",
+   "b": "支付类型",
+   "value": 0.496,
+   "n": 17898,
+   "method": "cramers_v"
+  },
+  {
+   "a": "星期",
+   "b": "下单时间（早中晚）",
+   "value": 0.248,
+   "n": 17898,
+   "method": "cramers_v"
+  },
+  {
+   "a": "订单平台",
+   "b": "订单类型",
+   "value": 0.221,
+   "n": 17898,
+   "method": "cramers_v"
+  }
+ ],
+ "interactions": [],
+ "time_column": "订单结束时间",
+ "target_candidates": [
+  "评分",
+  "订单价格",
+  "订单运送时间(min)"
+ ],
+ "quality_score": 91,
+ "issues": [
+  {
+   "code": "outliers",
+   "column": "评价数量",
+   "value": 0.0228,
+   "severity": "warn"
+  }
+ ],
+ "created_at": "2026-12-16T15:00:14+08:00"
+}

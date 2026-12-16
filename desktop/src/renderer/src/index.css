@@ -1,0 +1,269 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-canvas: #f6f5f2;
+  --color-canvas-deep: #efede8;
+  --color-surface: #ffffff;
+  --color-ink: #24262d;
+  --color-ink-soft: #4b4f5a;
+  --color-muted: #8b909d;
+  --color-line: #eae8e2;
+  --color-accent: #5b8def;
+  --color-accent-deep: #3f72d6;
+  --color-accent-soft: #eaf1fe;
+  --color-mint: #3dbfa8;
+  --color-mint-soft: #e6f7f3;
+  --color-peach: #ef9f5f;
+  --color-peach-soft: #fdf1e6;
+  --color-blush: #e8749b;
+  --color-blush-soft: #fdeef3;
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
+  --radius-4xl: 28px;
+  --shadow-soft: 0 1px 2px rgba(24, 28, 40, 0.04), 0 18px 40px -24px rgba(24, 28, 40, 0.22);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+::selection {
+  background: #cfe0ff;
+}
+
+.drag {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: #d8d4cb transparent;
+}
+.scroll-thin::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: #dcd9d2;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.scroll-thin::-webkit-scrollbar-thumb:hover {
+  background: #c7c2b8;
+  background-clip: padding-box;
+}
+.scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.prose-chat {
+  font-size: 14px;
+  line-height: 1.85;
+  color: #474c57;
+  letter-spacing: 0.004em;
+}
+.prose-chat p {
+  margin: 0 0 0.85em;
+  text-wrap: pretty;
+}
+.prose-chat p:last-child {
+  margin-bottom: 0;
+}
+.prose-chat ul,
+.prose-chat ol {
+  margin: 0.3em 0 0.95em;
+  padding-left: 1.3em;
+}
+.prose-chat ul {
+  list-style: disc;
+}
+.prose-chat ol {
+  list-style: decimal;
+}
+.prose-chat li {
+  margin-bottom: 0.4em;
+  line-height: 1.8;
+  text-wrap: pretty;
+}
+.prose-chat strong {
+  color: #2c3039;
+  font-weight: 600;
+}
+.prose-chat h1,
+.prose-chat h2,
+.prose-chat h3 {
+  color: var(--color-ink);
+  font-weight: 600;
+  font-size: 1em;
+  letter-spacing: -0.01em;
+  margin: 0.9em 0 0.4em;
+}
+.prose-chat code {
+  background: #f2f0ea;
+  border-radius: 7px;
+  padding: 0.12em 0.38em;
+  font-size: 0.9em;
+}
+.prose-chat pre {
+  background: #f2f0ea;
+  border-radius: 14px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  margin: 0.6em 0;
+}
+.prose-chat pre code {
+  background: transparent;
+  padding: 0;
+}
+.prose-chat table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  margin: 0.5em 0;
+}
+.prose-chat th,
+.prose-chat td {
+  border-bottom: 1px solid var(--color-line);
+  padding: 6px 8px;
+  text-align: left;
+}
+.prose-chat th {
+  color: var(--color-muted);
+  font-weight: 500;
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-fade-up {
+  animation: fade-up 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+.shimmer {
+  background: linear-gradient(90deg, #f0eee9 25%, #faf9f6 37%, #f0eee9 63%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.15;
+  }
+}
+.caret::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 15px;
+  margin-left: 3px;
+  border-radius: 2px;
+  background: var(--color-accent);
+  vertical-align: -2px;
+  animation: blink 1s step-end infinite;
+}
+
+@keyframes dot-bounce {
+  0%,
+  80%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.35;
+  }
+  40% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+.dot-1 {
+  animation: dot-bounce 1.2s infinite;
+}
+.dot-2 {
+  animation: dot-bounce 1.2s infinite 0.15s;
+}
+.dot-3 {
+  animation: dot-bounce 1.2s infinite 0.3s;
+}
+
+.aurora {
+  background:
+    radial-gradient(900px 380px at 12% -8%, rgba(91, 141, 239, 0.16), transparent 60%),
+    radial-gradient(760px 360px at 92% 4%, rgba(61, 191, 168, 0.14), transparent 62%),
+    radial-gradient(680px 320px at 50% 108%, rgba(232, 116, 155, 0.1), transparent 65%);
+}
+
+@media print {
+  @page {
+    margin: 14mm;
+  }
+
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  .app-shell {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  .chat-scroll {
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+
+  .print-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .shadow-soft {
+    box-shadow: none !important;
+  }
+
+  .prose-chat {
+    color: #111111 !important;
+  }
+
+  .js-plotly-plot {
+    break-inside: avoid;
+  }
+}
