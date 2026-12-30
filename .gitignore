@@ -5,6 +5,15 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
+# Generated / test / cache artifacts (never commit)
+data-gym-cache/
+pytest-of-*/
+tmp*/
+r5db-*/
+r5de-*/
+*.spec
+*.log
+*.tsbuildinfo
 
 # Node
 node_modules/
@@ -12,8 +21,12 @@ dist/
 out/
 release/
 
-# Build artifacts
+# Build artifacts (desktop/build/icon.ico is a required packaging asset)
 build/
+!desktop/build/
+desktop/build/*
+!desktop/build/icon.ico
+desktop/build/build-info.json
 
 # Local config & app data (never commit keys, logs, datasets or traces)
 .env

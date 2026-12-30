@@ -1,5 +1,7 @@
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+& (Join-Path $PSScriptRoot "write-build-info.ps1")
+if ($LASTEXITCODE -ne 0) { throw "Build info generation failed" }
 Set-Location "$root\backend"
 
 Write-Host "Installing PyInstaller ..." -ForegroundColor Cyan
@@ -31,6 +33,7 @@ uv run pyinstaller `
     --hidden-import openpyxl `
     --hidden-import pymysql `
     --hidden-import psycopg `
+    --add-data "$root\backend\dataagent\build_info.json;dataagent" `
     --exclude-module sklearn.tests `
     --exclude-module scipy.tests `
     --exclude-module statsmodels.tests `
