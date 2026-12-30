@@ -9,9 +9,10 @@ import pytest
 
 from dataagent.artifacts import ArtifactStore
 from dataagent.demo import make_demo_csv
-from dataagent.privacy import AuditLog, PrivacyBroker, build_alias_map, verify_audit_file
+from dataagent.privacy import AliasMap, AuditLog, PrivacyBroker, build_alias_map, verify_audit_file
 from dataagent.profiling import _is_pii, build_digest, round_sig
 from dataagent.store import DatasetStore
+from dataagent.tools import registry
 from dataagent.tools.registry import ToolContext, execute, openai_tools
 from dataagent.trace import TraceStore
 
@@ -74,13 +75,12 @@ def test_pii_classifier_covers_round5_gaps():
 
 def test_schema_level_offers_only_structure_tools():
     names = {t["function"]["name"] for t in openai_tools("schema")}
-    assert names == {
-        "describe_dataset",
-        "describe_column",
-        "quality_report",
-        "preview_rows",
-        "offer_choices",
-    }
+    # R14: local processing/plotting tools are allowed at L0/schema because the
+    # model only receives a structural receipt, never data values; all value
+    # disclosure tools (statistics/models/free SQL) remain excluded.
+    expected = set(registry.SCHEMA_LEVEL_TOOLS) | set(registry.L0_LOCAL_TOOLS)
+    assert names == expected
+    assert "sql_query" not in names and "train_tree" not in names and "quality_report" not in names
     assert len(openai_tools("aggregate")) >= 50
 
 
@@ -105,18 +105,22 @@ def test_schema_level_tools_carry_no_statistics(base_ctx: ToolContext):
     assert detail["column"] != "客户姓名"
     assert "n" not in detail and "stats" not in detail and "top_values" not in detail
 
-    # schema-level toolFilter is enforced at execution time as well:
-    # structure-level tools run, statistics/model tools are rejected.
+    # schema/L0 toolFilter is enforced at execution time as well:
+    # structure-level tools and local-compute tools run (local compute returns
+    # a structural receipt only), while statistics/model/SQL tools are rejected.
     allowed = run(sctx, "describe_column", column="销售额")
     assert allowed.wire["column"] == "销售额"
     assert "stats" not in allowed.wire
+    local_agg = asyncio.run(execute("aggregate", {"group_by": ["地区"], "value_columns": ["销售额"]}, sctx))
+    assert local_agg.ok and local_agg.wire.get("local_only") is True
+    assert "top" not in local_agg.wire and "stats" not in local_agg.wire
     for name, args in (
         ("sql_query", {"sql": "SELECT COUNT(*) FROM data"}),
-        ("aggregate", {"group_by": ["地区"], "value_columns": ["销售额"]}),
         ("correlation_matrix", {}),
+        ("train_tree", {"target": "是否流失"}),
     ):
         blocked = asyncio.run(execute(name, args, sctx))
-        assert not blocked.ok and "未提供" in (blocked.error or ""), name
+        assert not blocked.ok and "隐私" in (blocked.error or ""), name
 
 
 def test_strict_level_coarsens_and_hides_top(base_ctx: ToolContext):
@@ -142,52 +146,25 @@ def test_strict_level_coarsens_and_hides_top(base_ctx: ToolContext):
     assert region["top_values"] == []
 
 
-def test_aggregate_sql_guardrails(base_ctx: ToolContext):
-    row_sql = asyncio.run(execute("sql_query", {"sql": "SELECT * FROM data LIMIT 5"}, base_ctx))
-    assert not row_sql.ok and "仅允许聚合" in (row_sql.error or "")
+def test_freeform_sql_is_outside_the_model_tool_boundary(base_ctx: ToolContext):
+    """Free SQL can reconstruct row-level values with aggregates; hide and deny it."""
+    for level in ("L0", "L1", "L2", "aggregate", "strict", "schema"):
+        assert "sql_query" not in {t["function"]["name"] for t in openai_tools(level)}
 
-    offset_sql = asyncio.run(
-        execute(
-            "sql_query",
-            {"sql": "SELECT 地区, COUNT(*) FROM data GROUP BY 地区 LIMIT 3 OFFSET 1"},
-            base_ctx,
-        )
+    probes = (
+        "SELECT 地区, COUNT(*) AS n FROM data GROUP BY 地区",
+        "SELECT 数值, COUNT(*) AS n FROM data GROUP BY 数值",
+        "SELECT MIN(密码) AS m FROM data",
+        "SELECT * FROM data LIMIT 5",
     )
-    assert not offset_sql.ok and "OFFSET" in (offset_sql.error or "")
-
-    pii_where = asyncio.run(
-        execute("sql_query", {"sql": "SELECT COUNT(*) FROM data WHERE 手机号 IS NOT NULL"}, base_ctx)
-    )
-    assert not pii_where.ok and "PII" in (pii_where.error or "")
-
-    pii_group = asyncio.run(
-        execute(
-            "sql_query",
-            {"sql": "SELECT 客户姓名, COUNT(*) FROM data GROUP BY 客户姓名"},
-            base_ctx,
-        )
-    )
-    assert not pii_group.ok and "PII" in (pii_group.error or "")
-
-    ok = run(
-        base_ctx,
-        "sql_query",
-        sql="SELECT 地区, COUNT(*) AS n, AVG(销售额) AS avg_sales FROM data GROUP BY 地区 ORDER BY n DESC",
-    )
-    result = ok.wire["query_result"]
-    assert result["row_count"] >= 1
-    assert result["rows_returned"] <= 10
-    text = json.dumps(ok.wire, ensure_ascii=False)
-    assert "客户姓名" not in text and "手机号" not in text
-
-    agg_pii = run(
-        base_ctx,
-        "sql_query",
-        sql="SELECT COUNT(客户姓名) AS n_people, AVG(销售额) AS avg_sales FROM data",
-    )
-    text = json.dumps(agg_pii.wire, ensure_ascii=False)
-    assert "客户姓名" not in text
-    assert agg_pii.wire["query_result"]["rows"]
+    for level in ("L0", "L1", "L2"):
+        tctx = ctx_at(base_ctx, level)
+        for sql in probes:
+            denied = asyncio.run(execute("sql_query", {"sql": sql}, tctx))
+            assert not denied.ok
+            assert denied.error_code == "disclosure_level_denied"
+            assert "模型不可调用 sql_query" in (denied.error or "")
+            assert denied.wire == {}
 
 
 def test_quality_report_metrics_and_pii_issue_values(base_ctx: ToolContext):
@@ -286,3 +263,236 @@ def test_trace_entries_carry_hashes_and_counts(tmp_path: Path):
     assert entry["rows_returned"] == 2 and entry["row_count"] == 7
     assert len(entry["args_sha256"]) == 64
     assert entry["dataset_id"] == "ds1"
+
+
+def test_aggregate_rejects_pii_value_column_before_execution(base_ctx: ToolContext):
+    ctx = ctx_at(base_ctx, "L1")
+    result = asyncio.run(
+        execute("aggregate", {"group_by": ["地区"], "value_columns": ["手机号"], "agg": "max"}, ctx)
+    )
+    assert not result.ok
+    assert "隐私" in (result.error or "")
+    assert result.wire == {}
+
+
+def test_hard_protected_columns_are_redacted_from_describe_and_digest(tmp_path: Path):
+    from dataagent.consent import is_hard_protected
+
+    df = pd.DataFrame(
+        {
+            "部门": ["研发", "销售", "研发", "销售", "研发", "销售"],
+            "密码": [910001, 910002, 910003, 910004, 910005, 910006],
+            "API密钥": ["synthetic-a", "synthetic-b", "synthetic-c", "synthetic-d", "synthetic-e", "synthetic-f"],
+        }
+    )
+    csv_path = tmp_path / "hard.csv"
+    df.to_csv(csv_path, index=False)
+    store = DatasetStore(tmp_path / "datasets")
+    meta = store.ingest(csv_path, "安全测试")
+    profile = store.get_profile(meta.id, refresh=True)
+    digest = build_digest(profile, build_alias_map(profile, "L2"), "L2")
+    redacted = [c for c in digest["columns"] if c.get("redacted")]
+    assert len(redacted) >= 2
+    assert all("stats" not in c for c in redacted)
+    for name in ("密码", "API密钥"):
+        assert is_hard_protected(name)
+    broker = PrivacyBroker("L1", alias_map=build_alias_map(profile, "L1"))
+    ctx = ToolContext(dataset_id=meta.id, store=store, artifacts=ArtifactStore(tmp_path / "artifacts"), broker=broker)
+    result = asyncio.run(execute("describe_column", {"column": "密码"}, ctx))
+    assert result.ok and result.wire["redacted"] is True
+    wire = broker.wire_payload(result)
+    assert wire["redacted"] is True and "stats" not in wire
+    assert "910001" not in json.dumps(wire, ensure_ascii=False)
+
+
+def test_l1_aggregate_group_labels_are_anonymised(base_ctx: ToolContext):
+    ctx = ctx_at(base_ctx, "L1")
+    result = run(ctx, "aggregate", group_by=["地区"], value_columns=["销售额"], agg="mean")
+    assert all(str(row[0]).startswith("group_") for row in result.wire["top"])
+    assert ctx.broker.alias_map.has_value_aliases
+
+
+def test_l3_labels_are_scoped_to_approved_rows():
+    from dataagent.consent import ConsentManager
+
+    df = pd.DataFrame({"组别": ["A", "A", "A", "A", "B", "B"], "分数": [1, 2, 3, 4, 5, 6]})
+    manager = ConsentManager(Path(__import__("tempfile").mkdtemp()))
+    payload = manager._build_payload(df, "d", "v", "L3", ["组别"], 4, 2, lambda _n: False)
+    assert payload["columns"]["组别"]["labels"] == ["B"]
+
+
+def test_denial_cannot_be_retried_at_another_level():
+    from dataagent.consent import ConsentManager
+
+    manager = ConsentManager(Path(__import__("tempfile").mkdtemp()))
+    manager._denials.append(
+        {"dataset_id": "d", "version": "v", "level": "L4", "recipient": "r", "fields": ["组别"], "reason_code": "user_denied"}
+    )
+    assert manager._denied_by_existing(dataset_id="d", version="v", level="L3", fields=["组别"], recipient="r") is not None
+
+
+def test_corrupt_consent_state_fails_closed_and_short_masks_do_not_leak(tmp_path: Path):
+    from dataagent.consent import ConsentError, ConsentManager, mask_value, is_hard_protected
+
+    assert is_hard_protected("API密钥") and is_hard_protected("银行账号") and is_hard_protected("验证码")
+    assert mask_value("AB") == "***"
+    assert mask_value(1234567) == "***"
+    (tmp_path / "consent-state.json").write_text("{damaged", encoding="utf-8")
+    manager = ConsentManager(tmp_path)
+    assert manager.has_disclosure_history("any-dataset") is True
+    with pytest.raises(ConsentError) as exc:
+        asyncio.run(
+            manager.request_access(
+                store=None, dataset_id="d", fields=["x"], level="L4", purpose="synthetic test purpose",
+                recipient="r", external_api=False,
+            )
+        )
+    assert exc.value.code == "state_unreadable"
+
+
+@pytest.mark.parametrize("kind", ["numeric", "long", "placeholder-shaped"])
+def test_compare_groups_never_returns_raw_labels_at_standing_tiers(tmp_path: Path, kind: str):
+    from dataagent.consent import ConsentManager
+
+    if kind == "numeric":
+        labels = [101, 102]
+    elif kind == "long":
+        labels = ["LONGSECRET_A_" + "x" * 180, "LONGSECRET_B_" + "y" * 180]
+    else:
+        labels = ["c1", "c2"]
+    df = pd.DataFrame(
+        {
+            "组别": [labels[i % 2] for i in range(12)],
+            "销售额": [10, 12, 11, 13, 14, 16, 30, 33, 31, 35, 37, 39],
+        }
+    )
+    csv_path = tmp_path / "groups.csv"
+    df.to_csv(csv_path, index=False)
+    store = DatasetStore(tmp_path / "datasets")
+    meta = store.ingest(csv_path, "合成测试")
+    profile = store.get_profile(meta.id, refresh=True)
+    for level in ("L1", "L2"):
+        broker = PrivacyBroker(level, alias_map=build_alias_map(profile, level))
+        ctx = ToolContext(dataset_id=meta.id, store=store, artifacts=ArtifactStore(tmp_path / "artifacts"), broker=broker)
+        result = asyncio.run(execute("compare_groups", {"value_column": "销售额", "group_column": "组别"}, ctx))
+        assert result.ok, result.error
+        wire = broker.wire_payload(result)
+        serialized = json.dumps(wire, ensure_ascii=False)
+        assert all(str(label) not in serialized for label in labels)
+        assert all(str(g["group"]).startswith("cat_") for g in wire["groups"])
+    assert ConsentManager(tmp_path / "consent").has_disclosure_history("not-ingested") is False
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {},
+        {"grants": "oops", "denials": {"x": 1}, "metrics": []},
+        {"schema": "circle-consent-v1", "grants": None, "denials": None, "metrics": {}},
+        {"schema": "circle-consent-v1", "grants": [{"grant_id": "x"}], "denials": [], "metrics": {}},
+        {"schema": "circle-consent-v1", "grants": [], "denials": [{"dataset_id": 1}], "metrics": {}},
+        {"schema": "circle-consent-v1", "grants": [], "denials": [], "metrics": []},
+    ],
+)
+def test_malformed_consent_schema_fails_closed(tmp_path: Path, state):
+    from dataagent.consent import ConsentError, ConsentManager
+
+    (tmp_path / "consent-state.json").write_text(json.dumps(state), encoding="utf-8")
+    manager = ConsentManager(tmp_path)
+    assert manager._load_error is True
+    assert manager.has_disclosure_history("any") is True
+    with pytest.raises(ConsentError) as exc:
+        asyncio.run(
+            manager.request_access(
+                store=None, dataset_id="d", fields=["x"], level="L4", purpose="synthetic test purpose",
+                recipient="r", external_api=False,
+            )
+        )
+    assert exc.value.code == "state_unreadable"
+
+
+def test_valid_empty_consent_state_is_not_mistaken_for_corruption(tmp_path: Path):
+    from dataagent.consent import ConsentManager
+
+    state = {"schema": "circle-consent-v1", "updated_at": "2026-01-01T00:00:00+00:00", "grants": [], "denials": [], "metrics": {}}
+    (tmp_path / "consent-state.json").write_text(json.dumps(state), encoding="utf-8")
+    manager = ConsentManager(tmp_path)
+    assert manager._load_error is False
+    assert manager.has_disclosure_history("any") is False
+
+
+def test_label_anonymisation_is_not_starved_by_high_cardinality_prefix(tmp_path: Path):
+    """A large unique ID column before the group column must not exhaust aliases."""
+    df = pd.DataFrame(
+        {
+            "编号": [f"T{i:05d}" for i in range(10050)],
+            "组码": [101 if i % 2 == 0 else 102 for i in range(10050)],
+            "指标": [float(10 + i % 7) for i in range(10050)],
+        }
+    )
+    csv_path = tmp_path / "high-cardinality.csv"
+    df.to_csv(csv_path, index=False)
+    store = DatasetStore(tmp_path / "datasets")
+    meta = store.ingest(csv_path, "合成高基数列测试")
+    profile = store.get_profile(meta.id, refresh=True)
+    for level in ("L1", "L2"):
+        broker = PrivacyBroker(level, alias_map=build_alias_map(profile, level))
+        ctx = ToolContext(dataset_id=meta.id, store=store, artifacts=ArtifactStore(tmp_path / "artifacts"), broker=broker)
+        result = asyncio.run(execute("compare_groups", {"value_column": "指标", "group_column": "组码"}, ctx))
+        assert result.ok, result.error
+        wire = broker.wire_payload(result)
+        labels = [str(g["group"]) for g in wire["groups"]]
+        assert len(labels) == 2
+        assert all(label.startswith("cat_") for label in labels)
+        assert not any(label in ("101", "102") for label in labels)
+
+
+def test_ascii_cell_labels_are_anonymised_inside_chinese_and_stat_style_text():
+    aliases = AliasMap()
+    aliases.add_value("A", "cat_1")
+    aliases.add_value("101", "cat_2")
+    assert aliases.scrub_value_text("类别A组，组码101的值") == "类别cat_1组，组码cat_2的值"
+    assert aliases.scrub_value_text("组码=101，n=101") == "组码=cat_2，n=cat_2"
+
+
+def test_alias_namespace_never_collides_with_raw_values_or_hangs():
+    self_collision = AliasMap()
+    self_collision.add_value("cat_1", "")
+    self_collision.add_value("cat_2", "")
+    assert self_collision.scrub_value_text("cat_1 cat_2") != "cat_1 cat_2"
+    assert set(self_collision._value_forward.values()).isdisjoint({"cat_1", "cat_2"})
+
+    reverse_collision = AliasMap()
+    reverse_collision.add_value("cat_2", "cat_1")
+    reverse_collision.add_value("A", "cat_2")
+    assert reverse_collision.scrub_value_text("cat_2 A") == "cat_1 cat_3"
+    assert set(reverse_collision._value_forward.values()).isdisjoint({"cat_2", "A"})
+
+    late_collision = AliasMap()
+    late_collision.add_value("A", "")
+    assert late_collision.scrub_value_text("A") == "cat_1"
+    late_collision.add_value("cat_1", "")
+    assert late_collision.scrub_value_text("A cat_1") == "cat_2 cat_3"
+    assert set(late_collision._value_forward.values()).isdisjoint({"A", "cat_1"})
+
+
+def test_real_cat_labels_are_not_returned_verbatim(tmp_path: Path):
+    df = pd.DataFrame(
+        {
+            "组别": ["cat_1", "cat_2"] * 6,
+            "指标": [10, 12, 11, 13, 14, 16, 30, 33, 31, 35, 37, 39],
+        }
+    )
+    csv_path = tmp_path / "cat-labels.csv"
+    df.to_csv(csv_path, index=False)
+    store = DatasetStore(tmp_path / "datasets")
+    meta = store.ingest(csv_path, "合成别名碰撞测试")
+    profile = store.get_profile(meta.id, refresh=True)
+    for level in ("L1", "L2"):
+        broker = PrivacyBroker(level, alias_map=build_alias_map(profile, level))
+        ctx = ToolContext(dataset_id=meta.id, store=store, artifacts=ArtifactStore(tmp_path / "artifacts"), broker=broker)
+        result = asyncio.run(execute("compare_groups", {"value_column": "指标", "group_column": "组别"}, ctx))
+        assert result.ok, result.error
+        wire = broker.wire_payload(result)
+        labels = [str(g["group"]) for g in wire["groups"]]
+        assert labels and all(label not in ("cat_1", "cat_2") for label in labels)

@@ -100,15 +100,18 @@ def test_suggestions_are_concrete(ctx: ToolContext):
     assert len(insights["en"]) == len(insights["zh"])
 
 
-def test_describe_and_sql(ctx: ToolContext):
+def test_describe_and_no_model_sql(ctx: ToolContext):
     result = run(ctx, "describe_dataset")
     assert result.wire["dataset"]["rows"] == 700
 
-    sql = run(ctx, "sql_query", sql="SELECT 地区, AVG(销售额) AS avg_sales FROM data GROUP BY 地区 ORDER BY avg_sales DESC")
-    assert len(sql.wire["query_result"]["rows"]) >= 3
-
-    blocked = asyncio.run(execute("sql_query", {"sql": "DROP TABLE data"}, ctx))
-    assert not blocked.ok
+    sql = asyncio.run(
+        execute(
+            "sql_query",
+            {"sql": "SELECT 地区, AVG(销售额) AS avg_sales FROM data GROUP BY 地区"},
+            ctx,
+        )
+    )
+    assert not sql.ok and sql.error_code == "disclosure_level_denied"
 
 
 def test_group_comparison_and_relationship(ctx: ToolContext):
@@ -675,30 +678,23 @@ def test_pii_values_never_reach_the_wire(ctx: ToolContext):
     assert detail.wire["redacted"] is True
     assert detail.wire["column"] != "客户姓名"
 
-    # row-level SQL (and OFFSET paging) is rejected before execution
+    # Free-form SQL is outside the model boundary before any parsing/execution.
     row_sql = asyncio.run(
         execute("sql_query", {"sql": "SELECT 客户姓名, 手机号, 销售额 FROM data LIMIT 3"}, ctx)
     )
     assert not row_sql.ok
-    assert "仅允许聚合" in (row_sql.error or "")
+    assert row_sql.error_code == "disclosure_level_denied"
 
-    # PII columns are never allowed outside aggregate calls (WHERE / GROUP BY / projection)
     pii_where = asyncio.run(
         execute("sql_query", {"sql": "SELECT COUNT(*) FROM data WHERE 手机号 IS NOT NULL"}, ctx)
     )
     assert not pii_where.ok
-    assert "PII" in (pii_where.error or "")
+    assert pii_where.error_code == "disclosure_level_denied"
 
-    # aggregate SQL executes, and PII column names never appear in the wire payload
-    agg_sql = run(
-        ctx,
-        "sql_query",
-        sql="SELECT COUNT(客户姓名) AS n_people, AVG(销售额) AS avg_sales FROM data",
+    agg_sql = asyncio.run(
+        execute("sql_query", {"sql": "SELECT COUNT(*) AS n FROM data"}, ctx)
     )
-    payload = json.dumps(agg_sql.wire, ensure_ascii=False)
-    assert "客户姓名" not in payload
-    assert "手机号" not in payload
-    assert agg_sql.wire["query_result"]["rows"]
+    assert not agg_sql.ok and agg_sql.error_code == "disclosure_level_denied"
 
 
 def test_database_import_and_notebook(tmp_path):
