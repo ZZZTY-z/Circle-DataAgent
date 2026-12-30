@@ -48,8 +48,10 @@ def _pick(user_text: str) -> tuple[str, dict]:
     if "相关" in user_text:
         return "correlation_matrix", {}
     if "sql" in user_text.lower() or "查询" in user_text:
-        return "sql_query", {
-            "sql": "SELECT 地区, AVG(销售额) AS avg_sales FROM data GROUP BY 地区 ORDER BY avg_sales DESC"
+        return "aggregate", {
+            "group_by": ["地区"],
+            "value_columns": ["销售额"],
+            "agg": "mean",
         }
     return "plot_histogram", {"column": "销售额"}
 

@@ -13,6 +13,7 @@ from .helpers import (
     pii_names,
     require_column,
     table_dict,
+    wire_label,
 )
 from .registry import ToolContext, tool
 
@@ -523,8 +524,8 @@ def ab_test(ctx: ToolContext, p: AbParams) -> ToolResult:
             }
         )
         summary = (
-            f"A/B: {high} {round_sig(float(stats.loc[high, 'rate']) * 100)}% vs "
-            f"{low} {round_sig(float(stats.loc[low, 'rate']) * 100)}%, lift={round_sig(lift)}, "
+            f"A/B: {wire_label(ctx, high)} {round_sig(float(stats.loc[high, 'rate']) * 100)}% vs "
+            f"{wire_label(ctx, low)} {round_sig(float(stats.loc[low, 'rate']) * 100)}%, lift={round_sig(lift)}, "
             f"p={round_sig(float(p_value))}"
         )
     else:

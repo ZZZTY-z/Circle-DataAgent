@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 DType = Literal["numeric", "categorical", "datetime", "text", "boolean", "unknown"]
 Role = Literal["feature", "target", "time", "id", "ignore"]
@@ -93,6 +93,11 @@ class DatasetProfile(BaseModel):
     quality_score: int = 100
     issues: list[QualityIssue] = Field(default_factory=list)
     created_at: str = Field(default_factory=now_iso)
+    # R12-R4/P-05: a cached profile is valid only for the exact data snapshot
+    # and profile algorithm format that produced it.  Missing values in old
+    # cache files fail closed (cache miss -> recompute).
+    dataset_version: str = ""
+    profile_format_version: int = 0
 
 
 class DatasetMeta(BaseModel):
@@ -106,6 +111,7 @@ class DatasetMeta(BaseModel):
     created_at: str = Field(default_factory=now_iso)
     parent_id: str | None = None
     derived_kind: str | None = None
+    derivation_rule: str | None = None
 
 
 class Artifact(BaseModel):
@@ -139,18 +145,69 @@ class ToolResult(BaseModel):
     ui: dict[str, Any] = Field(default_factory=dict)
     artifacts: list[str] = Field(default_factory=list)
     error: str | None = None
+    error_code: str | None = None
+    # Internal-only capability for the graph's single model-egress gateway.
+    # Never serialized to API/UI/logs; it carries the exact approved preview.
+    disclosure: dict[str, Any] | None = Field(default=None, exclude=True)
 
 
 class ChatTurn(BaseModel):
     role: Literal["user", "assistant"]
     content: str
+    # Client-side provenance marker for a reply produced after an approved
+    # elevated disclosure.  Such turns are never replayed across runs.
+    contains_disclosure: bool = False
+
+
+class ClarificationResponse(BaseModel):
+    """Structured answer to a clarification.  It cannot carry any authority."""
+
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["option", "custom", "skip", "reject"]
+    option_id: Literal["refund_rate_orders", "refund_rate_amount", "both"] | None = None
+    text: str | None = Field(default=None, max_length=200)
+    question_id: str | None = Field(default=None, max_length=80)
+
+    @model_validator(mode="after")
+    def _shape(self) -> ClarificationResponse:
+        if self.action == "option" and self.option_id is None:
+            raise ValueError("option action requires a known option_id")
+        if self.action == "custom" and not (self.text or "").strip():
+            raise ValueError("custom action requires non-empty text")
+        if self.action in ("option", "skip", "reject") and self.text not in (None, ""):
+            raise ValueError("text is only accepted for the custom action")
+        return self
 
 
 class ChatRequest(BaseModel):
+    # New model-facing parameters are closed: privacy_level / approve / grant_id
+    # / token / enabled_groups and every other authority-looking field are
+    # rejected by validation instead of being silently ignored or forwarded.
+    model_config = ConfigDict(extra="forbid")
     dataset_id: str
     message: str
     history: list[ChatTurn] = Field(default_factory=list)
     locale: str = "zh"
+    conversation_id: str | None = Field(default=None, max_length=80, pattern=r"^[A-Za-z0-9_.:-]*$")
+    clarification: ClarificationResponse | None = None
+
+
+class SemanticProfileOperation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["confirm", "edit", "deny", "set_unknown"]
+    name: str = Field(min_length=1, max_length=200)
+    meaning: str | None = Field(default=None, max_length=160)
+    role: Literal["feature", "target", "time", "id", "ignore"] | None = None
+    # Accepted only so a mismatching dtype can be rejected explicitly; the
+    # semantic API can never mutate the physical schema type.
+    dtype: str | None = Field(default=None, max_length=30)
+
+
+class SemanticProfileRevision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    operations: list[SemanticProfileOperation] = Field(min_length=1, max_length=20)
+    reason: str = Field(default="", max_length=120)
 
 
 class SuggestRequest(BaseModel):
@@ -193,3 +250,16 @@ class PathImportRequest(BaseModel):
 class RunToolRequest(BaseModel):
     tool: str
     args: dict[str, Any] = Field(default_factory=dict)
+
+
+class ConsentApproveRequest(BaseModel):
+    preview_sha256: str
+    ttl_seconds: int = 300
+
+
+class ConsentDenyRequest(BaseModel):
+    reason: str = "user_denied"
+
+
+class ConsentRevokeRequest(BaseModel):
+    reason_code: str = "user_revoked"

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import math
 import re
 from typing import Literal
 
@@ -25,7 +27,7 @@ from .registry import ToolContext, tool
 def _issue_value(ctx: ToolContext, issue) -> float | None:
     """Quality-issue magnitudes are aggregate statistics: withhold them for PII
     columns and in schema-only mode."""
-    if ctx.broker.level == "schema":
+    if ctx.broker.level in ("schema", "L0"):
         return None
     if issue.column and issue.column in pii_names(ctx):
         return None
@@ -36,7 +38,7 @@ def _round_stat(ctx: ToolContext, value):
     """aggregate keeps 4 significant digits; strict coarsens them to 2."""
     if value is None:
         return None
-    return round_sig(value, 2) if ctx.broker.level == "strict" else round_sig(value)
+    return round_sig(value, 2) if ctx.broker.level in ("strict", "L1") else round_sig(value)
 
 
 _AGG_FUNCS = r"(?:count|sum|avg|mean|min|max|median|stddev|std|var|variance|approx_count_distinct|count_distinct)"
@@ -158,7 +160,7 @@ def describe_column(ctx: ToolContext, p: ColumnParams) -> ToolResult:
     col_meta = next((c for c in profile.columns if c.name == p.column), None)
     role = col_meta.role if col_meta else "feature"
 
-    if level == "schema":
+    if level in ("schema", "L0"):
         # Schema-only mode: names, types and roles; no counts or distributions.
         return ToolResult(
             summary=f"{wire_name}: schema-level metadata only (no statistics)",
@@ -216,21 +218,31 @@ def describe_column(ctx: ToolContext, p: ColumnParams) -> ToolResult:
         skew_v = float(valid.skew())
         kurt_v = float(valid.kurt())
         out["heavy_tail"] = bool(valid.size >= 30 and (abs(skew_v) > 2 or kurt_v > 7))
-        if out["heavy_tail"] and level != "strict":
+        if out["heavy_tail"] and level not in ("strict", "L1"):
             out["note"] = (
                 "heavy-tail: prefer median/IQR/MAD or p5/p95 over mean±σ; "
                 "z-score outlier rules are unreliable here"
             )
-        if valid.size <= 5000 and level != "strict":
+        if valid.size <= 5000 and level not in ("strict", "L1"):
             normal_p = float(st.shapiro(valid).pvalue)
             out["normality_p"] = round_sig(normal_p)
             out["normal_at_0.05"] = normal_p > 0.05
     else:
         counts = s.astype(str).value_counts().head(12)
         out["type"] = "categorical"
-        if level == "strict":
+        if level in ("strict", "L1"):
             out["top_values"] = []
             out["note"] = "top values withheld at strict privacy level"
+        elif level == "L2":
+            # Canonical L2 is precise statistics, not original category labels
+            # (those require an explicit L3 grant).  Keep only anonymised
+            # labels and cells that pass the minimum-cell threshold.
+            kept = [int(v) for v in counts.values if int(v) >= min_cell]
+            out["top_values"] = [
+                {"value": f"c{i + 1}", "count": int(v)} for i, v in enumerate(kept[:12])
+            ]
+            out["top_suppressed"] = int(len(counts) - len(kept))
+            out["note"] = "category labels anonymised as c1..cN at L2; use explicit L3 consent for original labels"
         elif unique > 50:
             # High-cardinality labels are anonymised; cells below min_cell are suppressed.
             kept = [int(v) for v in counts.values if int(v) >= min_cell]
@@ -284,6 +296,13 @@ _BLOCKED_SQL = re.compile(
     cost="low",
 )
 def sql_query(ctx: ToolContext, p: SqlParams) -> ToolResult:
+    # Defence in depth: even a direct import cannot execute free-form SQL for
+    # the model.  Field-level allow-lists cannot make GROUP BY / range /
+    # equality-count SQL safe against reconstruction of row values.
+    raise ValueError(
+        "sql_query 已在模型工具边界停用：自由 SQL 无法保证不重建行级值或读取受保护字段；"
+        "请改用 aggregate/describe_column 等受控摘要工具"
+    )
     import duckdb
 
     sql = p.sql.strip().rstrip(";")
@@ -438,7 +457,7 @@ def quality_report(ctx: ToolContext, _: EmptyParams) -> ToolResult:
             "n_missing": int(round(column.missing * profile.rows)),
             "missing_pct": (
                 round_sig(column.missing * 100, 2)
-                if ctx.broker.level == "strict"
+                if ctx.broker.level in ("strict", "L1")
                 else round_sig(column.missing * 100, 3)
             ),
             "n_unique": int(column.unique),
@@ -480,6 +499,13 @@ class CleanParams(BaseModel):
     )
     columns: list[str] | None = None
     copy_name: str | None = Field(None, description="Optional name for the new cleaned dataset")
+    allow_target_processing: bool = Field(
+        False,
+        description=(
+            "Round-10: automatic cleaning never imputes, drops or clips target-candidate columns. "
+            "Set True only for an explicit request to process target columns; a warning is recorded."
+        ),
+    )
 
 
 @tool(
@@ -506,17 +532,32 @@ def clean_data(ctx: ToolContext, p: CleanParams) -> ToolResult:
     actions: list[str] = []
     notes: list[str] = []
     changes: list[dict] = []
+    target_candidates = {
+        str(getattr(t, "name", t)) for t in (before_profile.target_candidates or [])
+    }
+    skipped_by_step: dict[str, list[str]] = {}
+
+    def _mark_skipped(step: str, column: str) -> None:
+        bucket = skipped_by_step.setdefault(step, [])
+        if str(column) not in bucket:
+            bucket.append(str(column))
+
+    def _protect_target(column: str) -> bool:
+        return column in target_candidates and not p.allow_target_processing
+
     selected_cols = list(dict.fromkeys(p.columns or list(df.columns)))
     for column in selected_cols:
         require_column(df, column)
     selected_set = set(selected_cols)
 
     if p.drop_constant:
-        constant = [
-            c
-            for c in df.columns
-            if c in selected_set and df[c].nunique(dropna=False) <= 1
-        ]
+        constant = []
+        for c in df.columns:
+            if c in selected_set and df[c].nunique(dropna=False) <= 1:
+                if _protect_target(str(c)):
+                    _mark_skipped("drop_constant", str(c))
+                    continue
+                constant.append(c)
         if constant:
             df = df.drop(columns=constant)
             actions.append(f"drop_constant:{len(constant)}")
@@ -536,7 +577,14 @@ def clean_data(ctx: ToolContext, p: CleanParams) -> ToolResult:
     if p.missing != "none":
         if p.missing == "drop_rows":
             before_rows = len(df)
-            df = df.dropna(subset=target_cols)
+            drop_subset: list[str] = []
+            for col in target_cols:
+                if _protect_target(str(col)):
+                    if int(df[col].isna().sum()) > 0:
+                        _mark_skipped("missing_drop_rows", str(col))
+                    continue
+                drop_subset.append(col)
+            df = df.dropna(subset=drop_subset) if drop_subset else df
             removed_rows = before_rows - len(df)
             if removed_rows:
                 actions.append(f"missing:drop_rows:{removed_rows}")
@@ -554,6 +602,13 @@ def clean_data(ctx: ToolContext, p: CleanParams) -> ToolResult:
                 missing_count = int(df[col].isna().sum())
                 if missing_count == 0:
                     continue
+                if _protect_target(str(col)):
+                    # Round-10 A-04: never fabricate labels for a target candidate
+                    # through automatic/default imputation.
+                    _mark_skipped(f"missing_{p.missing}", str(col))
+                    continue
+                if str(col) in target_candidates:
+                    notes.append(f"target_processed_explicitly:missing:{col}")
                 rate = missing_count / max(len(df), 1)
 
                 if p.missing == "auto" and rate > 0.6:
@@ -644,6 +699,15 @@ def clean_data(ctx: ToolContext, p: CleanParams) -> ToolResult:
                 if "outliers" in column.flags
             }
             numeric_targets = [c for c in numeric_targets if str(c) in flagged]
+        protected_outliers = [c for c in numeric_targets if _protect_target(str(c))]
+        if protected_outliers:
+            for col in protected_outliers:
+                _mark_skipped("outlier", str(col))
+            numeric_targets = [c for c in numeric_targets if str(c) not in protected_outliers]
+        if p.allow_target_processing:
+            explicit_outliers = [str(c) for c in numeric_targets if str(c) in target_candidates]
+            if explicit_outliers:
+                notes.append("target_processed_explicitly:outlier:" + ",".join(explicit_outliers))
 
         def _fence(s: pd.Series) -> tuple[float, float] | None:
             """Return the (lo, hi) fence for the selected rule/method."""
@@ -744,6 +808,22 @@ def clean_data(ctx: ToolContext, p: CleanParams) -> ToolResult:
             actions.append(f"dedupe_after_fill:{extra_duplicates}")
             changes.append({"kind": "dedupe_after_fill", "count": extra_duplicates})
 
+    if skipped_by_step:
+        skipped_columns = sorted({c for cols in skipped_by_step.values() for c in cols})
+        for step, cols in skipped_by_step.items():
+            for col in cols:
+                notes.append(f"skipped_target:{step}:{col}")
+        actions.append(f"skipped_target:{len(skipped_columns)}")
+        changes.append(
+            {
+                "kind": "skipped_target",
+                "count": len(skipped_columns),
+                "columns": skipped_columns,
+                "steps": {step: list(cols) for step, cols in skipped_by_step.items()},
+                "reason": "target_candidates are protected from automatic cleaning",
+            }
+        )
+
     if df.empty or df.shape[1] == 0:
         raise ValueError("清洗后没有剩余数据或字段，请放宽清洗条件")
 
@@ -760,6 +840,10 @@ def clean_data(ctx: ToolContext, p: CleanParams) -> ToolResult:
         name=p.copy_name,
         source_path=str(copy_file) if copy_file else None,
         derived_kind="clean",
+        derivation_rule=json.dumps(
+            {"kind": "clean", "params": p.model_dump(exclude={"copy_name"})},
+            sort_keys=True, ensure_ascii=False, default=str,
+        )[:2000],
     )
     new_meta = meta.model_dump()
     new_meta["has_profile"] = ctx.store.profile_path(meta.id).exists()
@@ -802,6 +886,8 @@ def clean_data(ctx: ToolContext, p: CleanParams) -> ToolResult:
                 bits.append(f"dropped {count} columns missing >60%")
             elif kind == "drop_missing_rows":
                 bits.append(f"dropped {count:,} rows with missing values")
+            elif kind == "skipped_target":
+                bits.append(f"skipped auto-cleaning for {count} target column(s) (skipped_target)")
             elif kind == "outliers":
                 verb = "clipped" if change.get("method") == "clip" else "removed"
                 om = change.get("outlier_method", "zscore")
@@ -826,6 +912,8 @@ def clean_data(ctx: ToolContext, p: CleanParams) -> ToolResult:
                 bits.append(f"删除高缺失列 {count} 列")
             elif kind == "drop_missing_rows":
                 bits.append(f"删除含缺失行 {count:,} 行")
+            elif kind == "skipped_target":
+                bits.append(f"跳过目标列自动处理 {count} 列（skipped_target）")
             elif kind == "outliers":
                 verb = "截断" if change.get("method") == "clip" else "删除"
                 om = change.get("outlier_method", "zscore")
@@ -855,6 +943,9 @@ def clean_data(ctx: ToolContext, p: CleanParams) -> ToolResult:
             detail = ", ".join(f"{c} ({rates.get(c)}%)" for c in columns[:8])
         elif kind == "drop_missing_rows":
             area, label, detail = "缺失值", "删除含缺失的行", ""
+        elif kind == "skipped_target":
+            area, label = "目标列保护", "跳过目标列自动处理（skipped_target）"
+            detail = ", ".join(columns[:8])
         elif kind == "outliers":
             method = change.get("method")
             om = change.get("outlier_method", "zscore")
@@ -933,6 +1024,11 @@ def clean_data(ctx: ToolContext, p: CleanParams) -> ToolResult:
             "on selected columns, n>=30, one fixed pass"
         ),
         "small_sample_guard": "outlier handling is skipped when non-null n < 30",
+        "target_protection": (
+            "profile.target_candidates are excluded from automatic missing imputation, "
+            "missing row drops, constant drops and outlier handling; explicit "
+            "allow_target_processing=True records a warning"
+        ),
     }
     rule_evidence = {
         "missing_mode": p.missing,
@@ -1007,6 +1103,7 @@ def clean_data(ctx: ToolContext, p: CleanParams) -> ToolResult:
             "copy_location": "source_folder" if copy_file else "app_storage",
             "rules": rules,
             "rule_evidence": rule_evidence,
+            "skipped_target_columns": sorted({c for cols in skipped_by_step.values() for c in cols}),
         },
         ui={
             "preview": table_dict(df, max_rows=30),
@@ -1062,6 +1159,10 @@ def drop_columns(ctx: ToolContext, p: DropColumnsParams) -> ToolResult:
         "特征删减后" if ctx.locale != "en" else "features_reduced",
         source_path=str(copy_file) if copy_file else None,
         derived_kind="drop_columns",
+        derivation_rule=json.dumps(
+            {"kind": "drop_columns", "columns": requested},
+            sort_keys=True, ensure_ascii=False, default=str,
+        )[:2000],
     )
     after_profile = ctx.store.get_profile(meta.id, refresh=True)
     new_meta = meta.model_dump()
@@ -1195,28 +1296,116 @@ class AggregateParams(BaseModel):
     produces=("table",),
 )
 def aggregate(ctx: ToolContext, p: AggregateParams) -> ToolResult:
-    ensure_not_pii(ctx, *p.group_by)
     df = ctx.pdf()
     for col in p.group_by:
         require_column(df, col)
-    value_cols = p.value_columns or [c for c in numeric_columns(df) if c not in p.group_by]
+    ensure_not_pii(ctx, *p.group_by, *(p.value_columns or []))
+    # R12-R4/A-06: never silently coerce an object/text column to NaN and
+    # report a meaningless aggregate.  ``count`` is the legal replacement for
+    # non-numeric columns; all other aggregations require numeric-convertible
+    # values in every requested value column.
+    numeric_aggs = {"mean", "sum", "median", "min", "max"}
+    if p.value_columns is not None:
+        value_cols = p.value_columns
+    else:
+        blocked = pii_names(ctx)
+        if p.agg == "count":
+            value_cols = [
+                c for c in df.columns if c not in p.group_by and c not in blocked
+            ]
+        else:
+            value_cols = [c for c in numeric_columns(df) if c not in p.group_by and c not in blocked]
     if not value_cols:
-        raise ValueError("没有可聚合的数值列")
+        raise ValueError(
+            "没有可聚合的数值列"
+            if p.agg in numeric_aggs
+            else "没有可用于 count 的列"
+        )
 
     working = df[p.group_by + value_cols].copy()
-    for col in value_cols:
-        working[col] = pd.to_numeric(working[col], errors="coerce")
+    if p.agg in numeric_aggs:
+        for col in value_cols:
+            require_column(df, col)
+            raw = working[col]
+            converted = pd.to_numeric(raw, errors="coerce")
+            invalid_non_null = raw.notna() & converted.isna()
+            if bool(invalid_non_null.any()):
+                bad_count = int(invalid_non_null.sum())
+                raise ValueError(
+                    f"列「{ctx.alias_map.to_wire_name(col)}」不是数值列"
+                    f"（{bad_count} 个非空值无法按数值处理），不能执行 agg={p.agg}；"
+                    "请改用 agg='count' 统计非空记录数，或改选数值列。"
+                )
+            working[col] = converted
 
     sizes = working.groupby(p.group_by, dropna=False).size().reset_index(name="_n")
     grouped = working.groupby(p.group_by, dropna=False)[value_cols].agg(p.agg).reset_index()
     grouped = grouped.merge(sizes, on=p.group_by, how="left")
     grouped = grouped.sort_values(value_cols[0], ascending=False)
+    # R12-R4/A-05: at L1/strict, numeric outputs are rounded to two
+    # significant figures.  Distinct raw values can therefore become
+    # indistinguishable on the wire; tell the model explicitly instead of
+    # presenting a rounded tie as a reliable precise ranking.
+    approx_level = ctx.broker.level in ("strict", "L1")
+    approximate = None
+    ranking_note = None
+    top_distinguishable = None
+    bottom_distinguishable = None
+    ambiguous_extremes: list[str] = []
+    if approx_level and value_cols:
+        raw_values = []
+        for val in grouped[value_cols[0]].tolist():
+            try:
+                fval = float(val)
+            except (TypeError, ValueError):
+                continue
+            if pd.notna(fval) and math.isfinite(fval):
+                raw_values.append(fval)
+        if raw_values:
+            coarse = [float(round_sig(v, 2)) for v in raw_values]
+            high = max(coarse)
+            low = min(coarse)
+            top_distinguishable = coarse.count(high) == 1
+            bottom_distinguishable = coarse.count(low) == 1
+            if not top_distinguishable:
+                ambiguous_extremes.append("max")
+            if not bottom_distinguishable:
+                ambiguous_extremes.append("min")
+            approximate = {
+                "level": ctx.broker.level,
+                "significant_digits": 2,
+                "method": "two_significant_figures",
+            }
+            if ambiguous_extremes:
+                ranking_note = (
+                    "L1 显示值约为两位有效数字，部分组在显示精度下相同/不可区分；"
+                    "不得把这种近似值当作精确排名、唯一最大值或唯一最小值。"
+                )
     artifact = save_table(ctx, grouped, title_zh="分组汇总结果", title_en="Aggregation result")
     if p.save_as_dataset:
-        ctx.store.derive(ctx.dataset_id, grouped, "aggregated")
+        ctx.store.derive(
+            ctx.dataset_id, grouped, "aggregated",
+            derived_kind="aggregate",
+            derivation_rule=json.dumps(
+                {"kind": "aggregate", "group_by": p.group_by, "value_columns": value_cols, "agg": p.agg},
+                sort_keys=True, ensure_ascii=False, default=str,
+            )[:2000],
+        )
 
     min_cell = ctx.broker.min_cell
     all_rows = table_dict(grouped, max_rows=12)["rows"]
+    # Group labels are original cell values.  Even when they are stored as
+    # integers (e.g. numeric cohort codes) they must not reach the model in a
+    # standing tier; the UI/artifact keeps the real table for local display.
+    if ctx.broker.level in ("strict", "aggregate", "L1", "L2"):
+        group_positions = list(range(len(p.group_by)))
+        all_rows = [
+            [
+                (f"group_{idx + 1}" if pos in group_positions else value)
+                for pos, value in enumerate(row)
+            ]
+            for idx, row in enumerate(all_rows)
+        ]
     kept_rows = [row for row in all_rows if int(row[-1]) >= min_cell]
     wire_columns = [ctx.alias_map.to_wire_name(str(c)) for c in grouped.columns]
     wire_group = [ctx.alias_map.to_wire_name(c) for c in p.group_by]
@@ -1226,14 +1415,22 @@ def aggregate(ctx: ToolContext, p: AggregateParams) -> ToolResult:
             f"{len(all_rows) - len(kept_rows)} groups below min_cell={min_cell} suppressed"
         ),
         wire={
+            "agg": p.agg,
+            "value_columns": [ctx.alias_map.to_wire_name(str(c)) for c in value_cols],
             "rows": len(grouped),
             "columns": wire_columns,
             "top": kept_rows,
             "min_cell": min_cell,
             "suppressed_small_groups": len(all_rows) - len(kept_rows),
+            "approximation": approximate,
+            "top_distinguishable": top_distinguishable,
+            "bottom_distinguishable": bottom_distinguishable,
+            "ambiguous_extremes": ambiguous_extremes,
+            "ranking_note": ranking_note,
             "note": (
                 "group statistics only; groups with n < min_cell are suppressed; "
                 "at most 12 groups are shown; PII columns are rejected before execution"
+                + (f"; {ranking_note}" if ranking_note else "")
             ),
         },
         ui={"table": table_dict(grouped)},

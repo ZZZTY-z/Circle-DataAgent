@@ -65,7 +65,53 @@ def _numeric_target(y: pd.Series) -> pd.Series:
     return pd.to_numeric(y, errors="coerce")
 
 
-def _classification_metrics(y_test: pd.Series, pred, proba, classes) -> dict:
+def resolve_positive_label(y: pd.Series | list, explicit: str | None = None) -> tuple[str, str]:
+    """R10-04: single source of truth for the positive class.
+
+    Default is the minority class (imbalanced targets such as 20% churn);
+    an explicit ``positive_label`` (real label or its wire alias, already
+    resolved by the caller) always wins.  Returns (label, definition).
+    """
+    s = y if isinstance(y, pd.Series) else pd.Series(list(y))
+    s = s.dropna().astype(str)
+    values = list(pd.unique(s))
+    if explicit is not None and str(explicit).strip():
+        text = str(explicit).strip()
+        if text not in values:
+            raise ValueError(f"positive_label「{text}」不在目标类别中；可选：{', '.join(sorted(values)[:12])}")
+        return text, "explicit"
+    if len(values) == 2:
+        counts = s.value_counts()
+        ordered = sorted(values, key=lambda v: (int(counts.get(v, 0)), 0 if v == "1" else 1, v))
+        return ordered[0], "minority"
+    if "1" in values:
+        return "1", "default_binary_flag"
+    return (sorted(values)[-1] if values else "1"), "fallback"
+
+
+def resolve_explicit_positive(ctx: ToolContext, explicit: str | None, values) -> str | None:
+    """Resolve an explicit positive label given as real label or wire alias."""
+    if explicit is None or not str(explicit).strip():
+        return None
+    text = str(explicit).strip()
+    candidates = {str(v) for v in values}
+    if text in candidates:
+        return text
+    real = ctx.real(text)
+    if real in candidates:
+        return real
+    alias_map = ctx.alias_map
+    for raw, alias in getattr(alias_map, "_value_forward", {}).items():
+        if (alias == text or raw == text) and raw in candidates:
+            return raw
+    return text
+
+
+def _positive_param(p) -> str | None:
+    return getattr(p, "positive_label", None) or getattr(p, "positive_class", None)
+
+
+def _classification_metrics(y_test: pd.Series, pred, proba, classes, positive_label: str | None = None) -> dict:
     """Round-6: imbalance-aware classification metrics (AUC / AP / positive class)."""
     from sklearn.metrics import (
         accuracy_score,
@@ -78,7 +124,12 @@ def _classification_metrics(y_test: pd.Series, pred, proba, classes) -> dict:
     )
 
     labels = [str(c) for c in classes]
-    pos = "1" if "1" in labels else sorted(labels)[-1]
+    if len(labels) == 2 or positive_label is not None:
+        pos, definition = resolve_positive_label(pd.Series(labels), positive_label)
+    elif "1" in labels:
+        pos, definition = "1", "default_binary_flag"
+    else:
+        pos, definition = sorted(labels)[-1], "fallback"
     y_true = y_test.astype(str)
     pred_s = pd.Series(pred, index=y_true.index).astype(str)
     y_bin = (y_true == pos).astype(int).to_numpy()
@@ -86,6 +137,7 @@ def _classification_metrics(y_test: pd.Series, pred, proba, classes) -> dict:
         "accuracy": round_sig(float(accuracy_score(y_true, pred_s))),
         "f1_weighted": round_sig(float(f1_score(y_true, pred_s, average="weighted"))),
         "positive_label": pos,
+        "positive_definition": definition,
         "positive_rate": round_sig(float(y_bin.mean()) if y_bin.size else 0.0),
         "support_positive": int(y_bin.sum()),
         "baseline_accuracy": round_sig(float(1.0 - y_bin.mean()) if y_bin.size else 0.0),
@@ -226,6 +278,8 @@ def _balanced_sample_weight(y: pd.Series) -> np.ndarray:
 
 class RegressionParams(BaseModel):
     target: str
+    positive_label: str | None = Field(None, description="正类标签（仅 logit；默认少数类）")
+    positive_class: str | None = Field(None, description="positive_label 的别名")
     features: list[str] | None = None
     model_type: Literal["ols", "logit", "ridge", "lasso"] = "ols"
     alpha: float = 1.0
@@ -269,7 +323,10 @@ def fit_regression(ctx: ToolContext, p: RegressionParams) -> ToolResult:
             if pd.api.types.is_numeric_dtype(raw):
                 y = pd.to_numeric(y_raw, errors="coerce")
             else:
-                positive = raw.unique()[0]
+                positive_values = list(pd.unique(raw.astype(str)))
+                positive, positive_definition = resolve_positive_label(
+                    raw, resolve_explicit_positive(ctx, _positive_param(p), positive_values)
+                )
                 y = y_raw.map(
                     lambda value: 1.0 if value == positive else (0.0 if pd.notna(value) else np.nan)
                 ).astype(float)
@@ -404,6 +461,8 @@ def fit_regression(ctx: ToolContext, p: RegressionParams) -> ToolResult:
             wire = {
                 "model": "Logit",
                 "n": int(len(X)),
+                "positive_label": positive,
+                "positive_definition": positive_definition,
                 "positive_rate": round_sig(float(y_bin.mean())),
                 "pseudo_r2": round_sig(float(model.prsquared)),
                 "aic": round_sig(float(model.aic)),
@@ -474,6 +533,8 @@ def fit_regression(ctx: ToolContext, p: RegressionParams) -> ToolResult:
 # --------------------------------------------------------------------------- tree
 class TreeParams(BaseModel):
     target: str
+    positive_label: str | None = Field(None, description="正类标签（默认少数类；可用数据卡别名）")
+    positive_class: str | None = Field(None, description="positive_label 的别名")
     features: list[str] | None = None
     task: Literal["auto", "classification", "regression"] = "auto"
     max_depth: int = Field(4, ge=1, le=10)
@@ -547,6 +608,9 @@ def train_tree(ctx: ToolContext, p: TreeParams) -> ToolResult:
         counts = y.value_counts()
         if len(counts) > 12:
             raise ValueError("分类目标类别过多（>12），请先合并类别或使用回归模型")
+        positive_label, positive_definition = resolve_positive_label(
+            y, resolve_explicit_positive(ctx, _positive_param(p), y.unique())
+        )
         if use_time:
             order = time_values.sort_values(kind="mergesort").index
             n_test = max(1, int(round(len(X) * p.test_size)))
@@ -595,13 +659,15 @@ def train_tree(ctx: ToolContext, p: TreeParams) -> ToolResult:
     artifacts: list[str] = []
     warnings_list: list[str] = []
     metrics: dict
+    model_id: str | None = None
 
     if task == "classification":
         train_acc = float(model.score(X_train, y_train))
         labels = [str(c) for c in model.classes_]
         cm = confusion_matrix(y_test, pred, labels=model.classes_)
         proba = model.predict_proba(X_test) if hasattr(model, "predict_proba") else None
-        metrics = _classification_metrics(y_test, pred, proba, model.classes_)
+        metrics = _classification_metrics(y_test, pred, proba, model.classes_, positive_label=positive_label)
+        metrics["positive_definition"] = positive_definition
         metrics["train_accuracy"] = round_sig(train_acc)
         acc = float(metrics["accuracy"])
         if train_acc - acc > 0.2:
@@ -617,6 +683,43 @@ def train_tree(ctx: ToolContext, p: TreeParams) -> ToolResult:
             )
         if int(metrics.get("support_positive", 0)) < 50:
             warnings_list.append("正类 <50：模型仅供风险提示，不可上线或用于决策；请结合 AUC/AP 与正类召回谨慎解读")
+        if len(model.classes_) == 2:
+            # R12-R4/A-02: retain the exact fitted estimator, split and
+            # preprocessing in memory so ROC/PR/calibration can evaluate the
+            # trained model instead of fitting a second, different model.
+            pos_idx = list(model.classes_).index(positive_label)
+            y_test_bin = (y_test.astype(str) == positive_label).astype(int)
+            try:
+                dataset_version = ctx.store.version(ctx.dataset_id)
+            except Exception:
+                dataset_version = ""
+            model_id = ctx.artifacts.save_model_state(
+                dataset_id=ctx.dataset_id,
+                run_id=ctx.run_id,
+                kind="tree_binary",
+                dataset_version=dataset_version,
+                target=p.target,
+                requested_features=list(p.features) if p.features is not None else None,
+                feature_columns=list(X.columns),
+                max_depth=p.max_depth,
+                min_samples_leaf=p.min_samples_leaf,
+                test_size=p.test_size,
+                split=p.split,
+                time_column=p.time_column if use_time else None,
+                class_weight=p.class_weight,
+                estimator=model,
+                X=X,
+                y_binary=(y == positive_label).astype(int),
+                X_test=X_test,
+                y_test=y_test_bin,
+                y_test_raw=y_test,
+                test_proba=proba[:, pos_idx],
+                positive_label=positive_label,
+                positive_definition=positive_definition,
+                n_train=int(len(X_train)),
+                n_test=int(len(X_test)),
+                n_total=int(len(X)),
+            )
         art = ctx.artifacts.save(
             dataset_id=ctx.dataset_id,
             kind="chart",
@@ -646,7 +749,7 @@ def train_tree(ctx: ToolContext, p: TreeParams) -> ToolResult:
         if use_time:
             warnings_list.append("按时间切分时跳过随机交叉验证；时间外验证由切分体现。")
         elif task == "classification":
-            pos_label = "1" if "1" in set(y.unique().tolist()) else sorted(set(y.unique().tolist()))[-1]
+            pos_label = positive_label
             cv_result = _cv_eval(
                 X,
                 y,
@@ -730,7 +833,12 @@ def train_tree(ctx: ToolContext, p: TreeParams) -> ToolResult:
         "rules_preview": rules,
         "warnings": warnings_list,
     }
+    if model_id is not None:
+        wire["model_id"] = model_id
     if task == "classification":
+        wire["positive_label"] = metrics.get("positive_label")
+        wire["positive_rate"] = metrics.get("positive_rate")
+        wire["positive_definition"] = metrics.get("positive_definition")
         key_metric = metrics.get("roc_auc", metrics.get("accuracy"))
         key_name = "auc" if "roc_auc" in metrics else "accuracy"
     else:
@@ -1114,6 +1222,8 @@ def go_cluster_scatter(coords: np.ndarray, labels: np.ndarray):
 # --------------------------------------------------------------------------- neural network
 class MlpParams(BaseModel):
     target: str
+    positive_label: str | None = Field(None, description="正类标签（默认少数类；可用数据卡别名）")
+    positive_class: str | None = Field(None, description="positive_label 的别名")
     features: list[str] | None = None
     task: Literal["auto", "classification", "regression"] = "auto"
     hidden: list[int] = Field([32, 16], description="Hidden layer sizes, e.g. [32, 16]")
@@ -1162,6 +1272,9 @@ def train_mlp(ctx: ToolContext, p: MlpParams) -> ToolResult:
 
     if task == "classification":
         y = y_raw.astype(str)
+        positive_label, positive_definition = resolve_positive_label(
+            y, resolve_explicit_positive(ctx, _positive_param(p), y.unique())
+        )
         stratify = y if y.value_counts().min() >= 2 else None
         X_train, X_test, y_train, y_test = train_test_split(
             X, y, test_size=0.25, random_state=42, stratify=stratify
@@ -1182,7 +1295,13 @@ def train_mlp(ctx: ToolContext, p: MlpParams) -> ToolResult:
         pred = model.predict(X_test)
         acc = float(accuracy_score(y_test, pred))
         train_acc = float(model.score(X_train, y_train))
-        metrics = {"accuracy": round_sig(acc), "train_accuracy": round_sig(train_acc)}
+        metrics = {
+            "accuracy": round_sig(acc),
+            "train_accuracy": round_sig(train_acc),
+            "positive_label": positive_label,
+            "positive_definition": positive_definition,
+            "positive_rate": round_sig(float(np.mean(y_test.astype(str) == positive_label))),
+        }
         if train_acc - acc > 0.15:
             warnings_list.append("overfitting: 训练集准确率明显高于测试集，建议增大 alpha 或减少隐藏层")
         art = ctx.artifacts.save(
@@ -1265,6 +1384,12 @@ def train_mlp(ctx: ToolContext, p: MlpParams) -> ToolResult:
         "final_loss": round_sig(float(loss_curve[-1])) if loss_curve else None,
         "warnings": warnings_list,
     }
+    if task == "classification":
+        # T7-F3: mirror the same positive-class fields exposed by the other
+        # classification trainers at the top level of the wire payload.
+        wire["positive_label"] = metrics.get("positive_label")
+        wire["positive_definition"] = metrics.get("positive_definition")
+        wire["positive_rate"] = metrics.get("positive_rate")
     summary = f"MLP({layers}) {task}: {key}={fmt(key_value, 3)}, epochs={len(loss_curve)}"
     return ToolResult(summary=summary, wire=wire, ui={"metrics": metrics}, artifacts=artifacts)
 
@@ -1272,6 +1397,8 @@ def train_mlp(ctx: ToolContext, p: MlpParams) -> ToolResult:
 # --------------------------------------------------------------------------- random forest
 class ForestParams(BaseModel):
     target: str
+    positive_label: str | None = Field(None, description="正类标签（默认少数类；可用数据卡别名）")
+    positive_class: str | None = Field(None, description="positive_label 的别名")
     features: list[str] | None = None
     task: Literal["auto", "classification", "regression"] = "auto"
     n_estimators: int = Field(200, ge=10, le=1000)
@@ -1352,6 +1479,9 @@ def train_forest(ctx: ToolContext, p: ForestParams) -> ToolResult:
         counts = y.value_counts()
         if len(counts) > 12:
             raise ValueError("分类目标类别过多（>12），请先合并类别")
+        positive_label, positive_definition = resolve_positive_label(
+            y, resolve_explicit_positive(ctx, _positive_param(p), y.unique())
+        )
         if use_time:
             order = time_values.sort_values(kind="mergesort").index
             n_test = max(1, int(round(len(X) * p.test_size)))
@@ -1378,7 +1508,8 @@ def train_forest(ctx: ToolContext, p: ForestParams) -> ToolResult:
         pred = model.predict(X_test)
         train_accuracy = float(model.score(X_train, y_train))
         proba = model.predict_proba(X_test) if hasattr(model, "predict_proba") else None
-        metrics = _classification_metrics(y_test, pred, proba, model.classes_)
+        metrics = _classification_metrics(y_test, pred, proba, model.classes_, positive_label=positive_label)
+        metrics["positive_definition"] = positive_definition
         metrics["train_accuracy"] = round_sig(train_accuracy)
         accuracy = float(metrics["accuracy"])
         if train_accuracy - accuracy > 0.15:
@@ -1455,7 +1586,7 @@ def train_forest(ctx: ToolContext, p: ForestParams) -> ToolResult:
         if use_time:
             warnings_list.append("按时间切分时跳过随机交叉验证；时间外验证由切分体现。")
         elif task == "classification":
-            pos_label = "1" if "1" in set(y.unique().tolist()) else sorted(set(y.unique().tolist()))[-1]
+            pos_label = positive_label
             cv_result = _cv_eval(
                 X,
                 y,
@@ -1536,6 +1667,9 @@ def train_forest(ctx: ToolContext, p: ForestParams) -> ToolResult:
         "warnings": warnings_list,
     }
     if task == "classification":
+        wire["positive_label"] = metrics.get("positive_label")
+        wire["positive_rate"] = metrics.get("positive_rate")
+        wire["positive_definition"] = metrics.get("positive_definition")
         key_metric = metrics.get("roc_auc", metrics.get("accuracy"))
         key_name = "auc" if "roc_auc" in metrics else "accuracy"
     else:
@@ -1560,6 +1694,8 @@ ModelName = Literal["logit", "ols", "tree", "forest"]
 
 class CompareModelsParams(BaseModel):
     target: str
+    positive_label: str | None = Field(None, description="正类标签（默认少数类；可用数据卡别名）")
+    positive_class: str | None = Field(None, description="positive_label 的别名")
     features: list[str] | None = None
     task: Literal["auto", "classification", "regression"] = "auto"
     models: list[ModelName] | None = Field(None, description="默认：分类 logit/tree/forest；回归 ols/tree/forest")
@@ -1628,6 +1764,9 @@ def compare_models(ctx: ToolContext, p: CompareModelsParams) -> ToolResult:
         counts = y.value_counts()
         if len(counts) > 12:
             raise ValueError("分类目标类别过多（>12），请先合并类别或使用回归模型")
+        positive_label, positive_definition = resolve_positive_label(
+            y, resolve_explicit_positive(ctx, _positive_param(p), y.unique())
+        )
         if counts.min() < 2:
             raise ValueError("最少类别样本数 <2，无法分层切分；请先合并稀有类")
         models = list(p.models) if p.models else ["logit", "tree", "forest"]
@@ -1648,15 +1787,33 @@ def compare_models(ctx: ToolContext, p: CompareModelsParams) -> ToolResult:
         table_rows: list[dict] = []
         for name in models:
             if name == "logit":
-                model = make_pipeline(
-                    StandardScaler(), LogisticRegression(max_iter=3000, random_state=42)
-                )
-                fit_kwargs: dict = {}
+                # T7-F2: scikit-learn 1.9 pipelines no longer accept
+                # ``clf__sample_weight`` as a positional fit kwarg (KeyError:
+                # 'clf'). Scale explicitly and fit the classifier directly so
+                # class_weight="balanced" works for the default logit model.
                 if p.class_weight == "balanced":
-                    fit_kwargs["clf__sample_weight"] = _balanced_sample_weight(y_train)
-                model.fit(X_train, y_train, **fit_kwargs)
-                pred = model.predict(X_test)
-                proba = model.predict_proba(X_test) if hasattr(model, "predict_proba") else None
+                    scaler = StandardScaler()
+                    X_train_logit = scaler.fit_transform(X_train)
+                    X_test_logit = scaler.transform(X_test)
+                    model = LogisticRegression(max_iter=3000, random_state=42)
+                    model.fit(
+                        X_train_logit,
+                        y_train,
+                        sample_weight=_balanced_sample_weight(y_train),
+                    )
+                    pred = model.predict(X_test_logit)
+                    proba = model.predict_proba(X_test_logit)
+                else:
+                    # T13/G2: make_pipeline takes estimators, not (name, est)
+                    # tuples; this branch has no sample_weight fit kwargs, so
+                    # the plain make_pipeline form is sufficient.
+                    model = make_pipeline(
+                        StandardScaler(),
+                        LogisticRegression(max_iter=3000, random_state=42),
+                    )
+                    model.fit(X_train, y_train)
+                    pred = model.predict(X_test)
+                    proba = model.predict_proba(X_test) if hasattr(model, "predict_proba") else None
                 classes = model.classes_
             elif name == "tree":
                 model = DecisionTreeClassifier(
@@ -1684,7 +1841,8 @@ def compare_models(ctx: ToolContext, p: CompareModelsParams) -> ToolResult:
                 pred = model.predict(X_test)
                 proba = model.predict_proba(X_test) if hasattr(model, "predict_proba") else None
                 classes = model.classes_
-            full = _classification_metrics(y_test, pred, proba, classes)
+            full = _classification_metrics(y_test, pred, proba, classes, positive_label=positive_label)
+            full["positive_definition"] = positive_definition
             keep_keys = (
                 "accuracy",
                 "accuracy_minus_baseline",
@@ -1694,6 +1852,7 @@ def compare_models(ctx: ToolContext, p: CompareModelsParams) -> ToolResult:
                 "baseline_ap",
                 "brier_score",
                 "positive_rate",
+                "positive_definition",
                 "support_positive",
                 "precision_positive",
                 "recall_positive",
@@ -1730,7 +1889,9 @@ def compare_models(ctx: ToolContext, p: CompareModelsParams) -> ToolResult:
             "split": "time" if use_time else "random",
             "time_column": p.time_column if use_time else None,
             "class_weight": p.class_weight,
-            "positive_rate": round_sig(float((y_test == ("1" if "1" in set(y.unique()) else sorted(set(y.unique()))[-1])).mean())),
+            "positive_label": positive_label,
+            "positive_definition": positive_definition,
+            "positive_rate": round_sig(float((y_test.astype(str) == positive_label).mean())),
             "models": records,
             "best_by_auc": best_name,
             "warnings": warnings_list,

@@ -48,6 +48,7 @@ from .helpers import (
     numeric_columns,
     pii_names,
     require_column,
+    wire_label,
 )
 from .registry import ToolContext, tool
 
@@ -294,7 +295,7 @@ def plot_mean_ci(ctx: ToolContext, p: MeanParams) -> ToolResult:
     widest = max(groups, key=lambda g: abs((g["ci_high"] or 0) - (g["ci_low"] or 0))) if groups else None
     wire = {"value_column": p.value_column, "group_column": p.group_column, "groups": groups[:12], "widest_ci_group": widest["group"] if widest else None}
     return ToolResult(
-        summary=f"mean plot: {len(groups)} groups, widest CI {widest['group'] if widest else 'n/a'}",
+        summary=f"mean plot: {len(groups)} groups, widest CI {wire_label(ctx, widest['group']) if widest else 'n/a'}",
         wire=wire,
         ui={"chart_id": art_id},
         artifacts=[art_id],
@@ -794,7 +795,7 @@ def plot_grouped_means(ctx: ToolContext, p: GroupedMeanParams) -> ToolResult:
     return ToolResult(
         summary=(
             f"grouped means {p.value_column} by {p.x_column}/{p.group_column}; "
-            f"highest {best['x']}-{best['group']}={best['mean']}"
+            f"highest {wire_label(ctx, best['x'])}-{wire_label(ctx, best['group'])}={best['mean']}"
             if best
             else "grouped means computed"
         ),
@@ -849,7 +850,10 @@ def plot_categorical(ctx: ToolContext, p: CatParams) -> ToolResult:
         for k, v in counts.items()
     ]
     return ToolResult(
-        summary=f"{p.column}: {len(shares)} categories, top={shares[0]['value']} ({shares[0]['pct']}%)",
+        summary=(
+            f"{p.column}: {len(shares)} categories, "
+            f"top={wire_label(ctx, shares[0]['value'])} ({shares[0]['pct']}%)"
+        ),
         wire={"column": p.column, "categories": shares, "total": total},
         ui={"chart_id": art_id},
         artifacts=[art_id],
@@ -991,7 +995,10 @@ def plot_violin(ctx: ToolContext, p: ViolinParams) -> ToolResult:
         stats_payload={"groups": rows},
     )
     return ToolResult(
-        summary=f"violin: {len(rows)} groups, widest spread {max(rows, key=lambda r: (r['max'] or 0) - (r['min'] or 0))['group']}",
+        summary=(
+            f"violin: {len(rows)} groups, widest spread "
+            f"{wire_label(ctx, max(rows, key=lambda r: (r['max'] or 0) - (r['min'] or 0))['group'])}"
+        ),
         wire={"value_column": p.value_column, "group_column": p.group_column, "groups": rows[:12]},
         ui={"chart_id": art_id},
         artifacts=[art_id],
@@ -1276,6 +1283,18 @@ class BinaryModelParams(BaseModel):
     features: list[str] | None = None
     model: Literal["tree", "logit"] = "tree"
     max_depth: int = Field(4, ge=1, le=10)
+    # R12-R4/A-02: optional explicit reference to a fitted train_tree state.
+    # Without it the latest compatible tree state in this run is reused; a
+    # caller that explicitly requests different settings gets an error rather
+    # than a silently refitted, different model.
+    model_id: str | None = None
+    split: Literal["auto", "random", "time"] = "auto"
+    class_weight: Literal["auto", "none", "balanced"] = "auto"
+    min_samples_leaf: int | None = Field(None, ge=1, le=100)
+    test_size: float | None = Field(None, ge=0.1, le=0.5)
+    time_column: str | None = None
+    positive_label: str | None = Field(None, description="正类标签（默认少数类；可用数据卡别名）")
+    positive_class: str | None = Field(None, description="positive_label 的别名")
 
 
 def _binary_fit(ctx: ToolContext, p: BinaryModelParams):
@@ -1285,15 +1304,90 @@ def _binary_fit(ctx: ToolContext, p: BinaryModelParams):
     from sklearn.preprocessing import StandardScaler
     from sklearn.tree import DecisionTreeClassifier
 
-    from .model_tools import _design_matrix
+    from .model_tools import _design_matrix, _positive_param, resolve_explicit_positive, resolve_positive_label
 
     ensure_not_pii(ctx, p.target)
+    if p.model == "tree":
+        try:
+            version = ctx.store.version(ctx.dataset_id)
+        except Exception:
+            version = ""
+        state = (
+            ctx.artifacts.get_model_state(p.model_id)
+            if p.model_id
+            else ctx.artifacts.latest_model_state(
+                dataset_id=ctx.dataset_id,
+                run_id=ctx.run_id,
+                kind="tree_binary",
+                target=p.target,
+                dataset_version=version,
+            )
+        )
+        if p.model_id and state is None:
+            raise ValueError(
+                f"未找到模型状态 model_id={p.model_id}；请先在同一运行/数据集/版本下调用 train_tree。"
+            )
+        if state is not None:
+            if (
+                state.get("kind") != "tree_binary"
+                or state.get("dataset_id") != ctx.dataset_id
+                or state.get("run_id") != ctx.run_id
+                or state.get("target") != p.target
+                or state.get("dataset_version") != version
+            ):
+                raise ValueError("模型状态与当前运行/数据集版本/目标不兼容；请重新 train_tree，不能使用旧模型。")
+            explicit_fields = set(getattr(p, "model_fields_set", set()))
+            mismatches: list[str] = []
+            if "max_depth" in explicit_fields and int(p.max_depth) != int(state.get("max_depth")):
+                mismatches.append("max_depth")
+            if "features" in explicit_fields and list(p.features or []) != list(state.get("requested_features") or []):
+                mismatches.append("features")
+            if "min_samples_leaf" in explicit_fields and p.min_samples_leaf is not None and int(p.min_samples_leaf) != int(state.get("min_samples_leaf")):
+                mismatches.append("min_samples_leaf")
+            if "test_size" in explicit_fields and p.test_size is not None and abs(float(p.test_size) - float(state.get("test_size"))) > 1e-12:
+                mismatches.append("test_size")
+            if p.split != "auto" and p.split != state.get("split"):
+                mismatches.append("split")
+            if p.time_column is not None and p.time_column != state.get("time_column"):
+                mismatches.append("time_column")
+            if p.class_weight != "auto" and p.class_weight != state.get("class_weight"):
+                mismatches.append("class_weight")
+            requested_positive = _positive_param(p)
+            if requested_positive:
+                resolved_requested = resolve_explicit_positive(ctx, requested_positive, [state.get("positive_label")])
+                if str(resolved_requested) != str(state.get("positive_label")):
+                    mismatches.append("positive_label")
+            if mismatches:
+                raise ValueError(
+                    "与已训练模型设置不一致（" + ", ".join(mismatches)
+                    + "）；请传入 train_tree 返回的 model_id 并使用相同设置，或重新训练后再评估。"
+                )
+            estimator = state["estimator"]
+            estimator._r12_meta = {
+                "model_id": state.get("model_id"),
+                "reused_trained_model": True,
+                "n_train": state.get("n_train"),
+                "n_test": state.get("n_test"),
+                "split": state.get("split"),
+                "time_column": state.get("time_column"),
+                "class_weight": state.get("class_weight"),
+                "max_depth": state.get("max_depth"),
+                "min_samples_leaf": state.get("min_samples_leaf"),
+                "test_size": state.get("test_size"),
+                "positive_label": state.get("positive_label"),
+            }
+            return (
+                state["X"], state["y_binary"], state["X_test"], state["y_test"],
+                state["test_proba"], estimator, state["positive_label"], state["positive_definition"],
+            )
     X, y_raw = _design_matrix(ctx.pdf(), p.target, p.features, exclude=pii_names(ctx))
     y = y_raw.astype(str)
     counts = y.value_counts()
     if len(counts) != 2:
         raise ValueError("该图需要二分类目标变量")
-    positive = str(counts.idxmin())
+    positive, positive_definition = resolve_positive_label(
+        y, resolve_explicit_positive(ctx, _positive_param(p), y.unique())
+    )
     yb = (y == positive).astype(int)
     stratify = yb if int(yb.value_counts().min()) >= 2 else None
     X_train, X_test, y_train, y_test = train_test_split(
@@ -1307,7 +1401,33 @@ def _binary_fit(ctx: ToolContext, p: BinaryModelParams):
         estimator = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
     estimator.fit(X_train, y_train)
     proba = estimator.predict_proba(X_test)[:, 1]
-    return X, yb, X_test, y_test, proba, estimator, positive
+    # Direct one-step chart calls remain supported (the legacy public API);
+    # this metadata makes explicit that no train_tree state was reused.
+    estimator._r12_meta = {
+        "model_id": None,
+        "reused_trained_model": False,
+        "n_train": int(len(X_train)),
+        "n_test": int(len(X_test)),
+        "split": "random",
+        "time_column": None,
+        "class_weight": "none",
+        "max_depth": p.max_depth if p.model == "tree" else None,
+        "min_samples_leaf": 5 if p.model == "tree" else None,
+        "test_size": 0.25,
+        "positive_label": positive,
+    }
+    return X, yb, X_test, y_test, proba, estimator, positive, positive_definition
+
+
+def _binary_wire_meta(estimator) -> dict:
+    """R12-R4/A-02 provenance: which fitted state produced this evaluation."""
+    meta = getattr(estimator, "_r12_meta", {}) or {}
+    keys = (
+        "model_id", "reused_trained_model", "n_train", "n_test", "split",
+        "time_column", "class_weight", "max_depth", "min_samples_leaf",
+        "test_size", "positive_label",
+    )
+    return {key: meta[key] for key in keys if key in meta}
 
 
 @tool(
@@ -1324,7 +1444,7 @@ def _binary_fit(ctx: ToolContext, p: BinaryModelParams):
 def plot_roc(ctx: ToolContext, p: BinaryModelParams) -> ToolResult:
     from sklearn.metrics import accuracy_score, roc_auc_score, roc_curve
 
-    _, _, _, y_test, proba, _, positive = _binary_fit(ctx, p)
+    _, _, _, y_test, proba, estimator, positive, positive_definition = _binary_fit(ctx, p)
     fpr, tpr, _ = roc_curve(y_test, proba)
     auc = float(roc_auc_score(y_test, proba))
     acc = float(accuracy_score(y_test, (proba >= 0.5).astype(int)))
@@ -1346,7 +1466,10 @@ def plot_roc(ctx: ToolContext, p: BinaryModelParams) -> ToolResult:
             "auc": round_sig(auc),
             "accuracy": round_sig(acc),
             "positive_class": positive,
+            "positive_definition": positive_definition,
+            "positive_rate": round_sig(float(y_test.mean())),
             "n_test": int(len(y_test)),
+            **_binary_wire_meta(estimator),
         },
         ui={"chart_id": art_id},
         artifacts=[art_id],
@@ -1367,7 +1490,7 @@ def plot_roc(ctx: ToolContext, p: BinaryModelParams) -> ToolResult:
 def plot_pr(ctx: ToolContext, p: BinaryModelParams) -> ToolResult:
     from sklearn.metrics import average_precision_score, precision_recall_curve
 
-    _, _, _, y_test, proba, _, positive = _binary_fit(ctx, p)
+    _, _, _, y_test, proba, estimator, positive, positive_definition = _binary_fit(ctx, p)
     precision, recall, _ = precision_recall_curve(y_test, proba)
     ap = float(average_precision_score(y_test, proba))
     fig = pr_curve_fig(recall[::-1], precision[::-1], ap, title=L(ctx, "精确率-召回率曲线", "Precision-recall curve"))
@@ -1381,13 +1504,16 @@ def plot_pr(ctx: ToolContext, p: BinaryModelParams) -> ToolResult:
         stats_payload={"average_precision": round_sig(ap)},
     )
     return ToolResult(
-        summary=f"PR AP={round_sig(ap)}, positive={positive}",
+        summary=f"PR AP={round_sig(ap)}, positive={wire_label(ctx, positive)}",
         wire={
             "target": p.target,
             "model": p.model,
             "average_precision": round_sig(ap),
             "positive_class": positive,
+            "positive_definition": positive_definition,
             "positive_rate": round_sig(float(y_test.mean())),
+            "n_test": int(len(y_test)),
+            **_binary_wire_meta(estimator),
         },
         ui={"chart_id": art_id},
         artifacts=[art_id],
@@ -1409,7 +1535,7 @@ def plot_calibration(ctx: ToolContext, p: BinaryModelParams) -> ToolResult:
     from sklearn.calibration import calibration_curve
     from sklearn.metrics import brier_score_loss
 
-    _, _, _, y_test, proba, _, positive = _binary_fit(ctx, p)
+    _, _, _, y_test, proba, estimator, positive, positive_definition = _binary_fit(ctx, p)
     prob_true, prob_pred = calibration_curve(y_test, proba, n_bins=8, strategy="quantile")
     brier = float(brier_score_loss(y_test, proba))
     fig = calibration_fig(prob_true, prob_pred, title=L(ctx, "概率校准曲线", "Calibration curve"))
@@ -1423,13 +1549,16 @@ def plot_calibration(ctx: ToolContext, p: BinaryModelParams) -> ToolResult:
         stats_payload={"brier": round_sig(brier)},
     )
     return ToolResult(
-        summary=f"calibration Brier={round_sig(brier)}, positive={positive}",
+        summary=f"calibration Brier={round_sig(brier)}, positive={wire_label(ctx, positive)}",
         wire={
             "target": p.target,
             "model": p.model,
             "brier_score": round_sig(brier),
             "positive_class": positive,
+            "positive_definition": positive_definition,
+            "positive_rate": round_sig(float(y_test.mean())),
             "n_bins": int(len(prob_true)),
+            **_binary_wire_meta(estimator),
         },
         ui={"chart_id": art_id},
         artifacts=[art_id],
@@ -1450,7 +1579,7 @@ def plot_calibration(ctx: ToolContext, p: BinaryModelParams) -> ToolResult:
 def plot_learning_curve(ctx: ToolContext, p: BinaryModelParams) -> ToolResult:
     from sklearn.model_selection import learning_curve
 
-    X, yb, _, _, _, estimator, _ = _binary_fit(ctx, p)
+    X, yb, _, y_test, _, estimator, positive, positive_definition = _binary_fit(ctx, p)
     sizes, train_scores, test_scores = learning_curve(
         estimator,
         X,
@@ -1489,6 +1618,9 @@ def plot_learning_curve(ctx: ToolContext, p: BinaryModelParams) -> ToolResult:
             "final_train_accuracy": round_sig(float(train_scores.mean(axis=1)[-1])),
             "final_test_accuracy": round_sig(float(test_scores.mean(axis=1)[-1])),
             "gap": round_sig(gap),
+            "positive_class": positive,
+            "positive_definition": positive_definition,
+            "positive_rate": round_sig(float(y_test.mean())),
         },
         ui={"chart_id": art_id},
         artifacts=[art_id],

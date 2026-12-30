@@ -237,7 +237,7 @@ class GainParams(BinaryModelParams):
     produces=("chart",),
 )
 def plot_gain_lift(ctx: ToolContext, p: GainParams) -> ToolResult:
-    _, _, _, y_test, proba, _, positive = _binary_fit(ctx, p)
+    _, _, _, y_test, proba, _, positive, positive_definition = _binary_fit(ctx, p)
     order = np.argsort(proba)[::-1]
     y_sorted = np.asarray(y_test)[order]
     total_positives = int(y_sorted.sum())
@@ -276,6 +276,7 @@ def plot_gain_lift(ctx: ToolContext, p: GainParams) -> ToolResult:
             "target": p.target,
             "model": p.model,
             "positive_class": positive,
+            "positive_definition": positive_definition,
             "n_test": int(len(y_test)),
             "positive_rate": round_sig(float(np.mean(y_test))),
             "gain_at_10pct": round_sig(at(0.1)),

@@ -8,7 +8,9 @@ from .registry import ToolContext, tool
 
 class ChoiceOption(BaseModel):
     title: str = Field(description="Short action title, e.g. 'Compare sales by region'")
-    description: str = Field(description="One sentence explaining why this is worth doing")
+    description: str = Field(
+        description="Why this option is worth doing and which problem it solves (shown under the title)"
+    )
     prompt: str = Field(
         description="The full instruction to send as the user's next message when this option is clicked"
     )
@@ -25,9 +27,12 @@ class OfferChoicesParams(BaseModel):
     title_zh="下一步选项",
     title_en="Next steps",
     description=(
-        "Offer 2-4 concrete next-step options at the end of a substantive analysis. "
-        "The UI adds a 'write my own' option automatically. Each option's prompt is sent as the "
-        "user's next message when clicked, so make it a complete instruction."
+        "Offer 2-4 concrete next-step options at the end of a substantive analysis whose body "
+        "already explained progress, findings, impact, limitations and the recommendation reason. "
+        "Do not use for simple factual questions. Every option must state why it is worth doing "
+        "and what problem it solves; the UI adds a 'write my own' option automatically and shows "
+        "choices only after the answer passes local quality validation. Each option's prompt is "
+        "sent as the user's next message when clicked, so make it a complete instruction."
     ),
     params=OfferChoicesParams,
     cost="low",

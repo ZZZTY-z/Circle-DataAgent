@@ -51,6 +51,9 @@ class CompareParams(BaseModel):
     group_column: str = Field(description="Categorical grouping column")
     method: Method = Field("auto", description="auto picks the test after checking assumptions")
     alpha: float = Field(0.05, ge=0.001, le=0.2)
+    # Server-side R12 semantic contract only.  Hidden from the model schema so
+    # the model cannot invent exclusions or weaken a confirmed definition.
+    exclude_values: list[float] | None = Field(default=None, exclude=True)
 
 
 @tool(
@@ -71,7 +74,20 @@ class CompareParams(BaseModel):
 )
 def compare_groups(ctx: ToolContext, p: CompareParams) -> ToolResult:
     ensure_not_pii(ctx, p.value_column, p.group_column)
-    splits = group_splits(ctx.pdf(), p.value_column, p.group_column)
+    frame = ctx.pdf()
+    raw_n = int(len(frame))
+    excluded_count = 0
+    missing_count = 0
+    exclusions = list(p.exclude_values or [])
+    if exclusions:
+        value = pd.to_numeric(frame[p.value_column], errors="coerce")
+        mask = value.isin([float(x) for x in exclusions])
+        excluded_count = int(mask.fillna(False).sum())
+        # Count missing outcome values within otherwise valid rows, before
+        # exclusion, so the report exposes both sources of lost observations.
+        missing_count = int((value.isna() & ~mask).sum())
+        frame = frame.loc[~mask]
+    splits = group_splits(frame, p.value_column, p.group_column)
     if len(splits) < 2:
         raise ValueError(f"分组列 {p.group_column} 至少需要 2 个组，当前 {len(splits)} 个")
 
@@ -177,9 +193,23 @@ def compare_groups(ctx: ToolContext, p: CompareParams) -> ToolResult:
                         {
                             "a": labels[i],
                             "b": labels[j],
-                            "p_adj": round_sig(min(1.0, float(adj_p) * len(arrays))),
+                            "p_raw": round_sig(float(adj_p)),
+                            "mean_a": round_sig(float(arrays[i].mean())),
+                            "mean_b": round_sig(float(arrays[j].mean())),
+                            "mean_diff": round_sig(float(arrays[i].mean() - arrays[j].mean())),
+                            "direction": "a_higher" if float(arrays[i].mean()) > float(arrays[j].mean()) else ("b_higher" if float(arrays[i].mean()) < float(arrays[j].mean()) else "equal"),
                         }
                     )
+            # Holm step-down family-wise correction over the actual post-hoc
+            # family.  The old implementation multiplied every p by k, which
+            # is not Holm and mislabelled raw Mann-Whitney p as adjusted p.
+            from statsmodels.stats.multitest import multipletests
+
+            if pairs:
+                rejected, adjusted, _, _ = multipletests([r["p_raw"] for r in pairs], alpha=p.alpha, method="holm")
+                for row, adj, is_rej in zip(pairs, adjusted, rejected, strict=False):
+                    row["p_adj"] = round_sig(float(adj))
+                    row["significant"] = bool(is_rej)
             pairs.sort(key=lambda r: r["p_adj"] or 1)
             posthoc = pairs[:8]
 
@@ -195,6 +225,11 @@ def compare_groups(ctx: ToolContext, p: CompareParams) -> ToolResult:
         "test": test_name,
         "value_column": p.value_column,
         "group_column": p.group_column,
+        "n_total": raw_n,
+        "n_effective": int(sum(len(a) for a in arrays)),
+        "n_excluded": excluded_count,
+        "n_missing": missing_count,
+        "exclusions": exclusions,
         "groups": group_stats[:12],
         "statistic": round_sig(float(stat)),
         "p_value": round_sig(pval),

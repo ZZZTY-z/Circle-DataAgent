@@ -161,6 +161,21 @@ class DatasetStore:
                 return DatasetMeta(**item)
         raise KeyError(f"dataset not found: {dataset_id}")
 
+    def version(self, dataset_id: str) -> str:
+        """Content fingerprint of the exact local data snapshot.
+
+        Consent bindings use this byte hash (plus the dataset id and resolved
+        field names), so replacing/deriving a dataset invalidates old grants.
+        """
+        import hashlib
+
+        meta = self.get(dataset_id)
+        h = hashlib.sha256()
+        with open(meta.parquet_path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1_048_576), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
     # ---------- ingest ----------
     def ingest(
         self, source: Path, name: str | None = None, parent_id: str | None = None,
@@ -240,6 +255,7 @@ class DatasetStore:
         name: str | None = None,
         source_path: str | None = None,
         derived_kind: str | None = None,
+        derivation_rule: str | None = None,
     ) -> DatasetMeta:
         dataset_id = uuid.uuid4().hex[:12]
         target = self.root / f"{dataset_id}.parquet"
@@ -264,6 +280,7 @@ class DatasetStore:
             size_mb=round(target.stat().st_size / 1_048_576, 2),
             parent_id=parent_id,
             derived_kind=derived_kind,
+            derivation_rule=derivation_rule,
         )
         with _INDEX_LOCK:
             items = self._read_index()
@@ -480,16 +497,29 @@ class DatasetStore:
 
     def get_profile(self, dataset_id: str, refresh: bool = False):
         from .models import DatasetProfile
-        from .profiling import build_profile
+        from .profiling import PROFILE_FORMAT_VERSION, build_profile
 
         path = self.profile_path(dataset_id)
+        meta = self.get(dataset_id)
+        # R12-R4/P-05: bind the cache to the exact content version as well as
+        # the profile format/algorithm version.  A legacy cache without these
+        # fields is a miss and is recomputed; this prevents cross-version
+        # schema/statistics reuse after clean/derive/patch or code changes.
+        current_version = self.version(dataset_id)
         if path.exists() and not refresh:
             try:
-                return DatasetProfile.model_validate_json(path.read_text(encoding="utf-8"))
+                cached = DatasetProfile.model_validate_json(path.read_text(encoding="utf-8"))
+                if (
+                    cached.dataset_id == dataset_id
+                    and cached.dataset_version == current_version
+                    and int(cached.profile_format_version or 0) == PROFILE_FORMAT_VERSION
+                ):
+                    return cached
             except (ValueError, OSError):
                 pass
-        meta = self.get(dataset_id)
         profile = build_profile(dataset_id, meta.name, self.load_polars(dataset_id))
+        profile.dataset_version = current_version
+        profile.profile_format_version = PROFILE_FORMAT_VERSION
         path.write_text(profile.model_dump_json(), encoding="utf-8")
         return profile
 

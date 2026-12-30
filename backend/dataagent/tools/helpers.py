@@ -148,7 +148,16 @@ def date_series(df: pd.DataFrame, name: str) -> pd.Series:
 
 
 def pii_names(ctx: ToolContext) -> set[str]:
-    return {column.name for column in ctx.profile().columns if column.is_pii}
+    # PII classification is metadata-only.  Credential/payment columns whose
+    # names match the permanent policy are equally forbidden from direct
+    # statistics, models and charts even when the profiler did not set is_pii.
+    from ..consent import is_hard_protected
+
+    return {
+        column.name
+        for column in ctx.profile().columns
+        if column.is_pii or is_hard_protected(column.name)
+    }
 
 
 def ensure_not_pii(ctx: ToolContext, *columns: str | None) -> None:
@@ -157,3 +166,22 @@ def ensure_not_pii(ctx: ToolContext, *columns: str | None) -> None:
         raise ValueError(
             "隐私字段不参与对外分析：" + ", ".join(blocked) + "。可以使用聚合统计，但字段值不会发送给模型。"
         )
+
+
+def wire_label(ctx: ToolContext, value: Any) -> str:
+    """R10 rework2 G1: explicit data label safe to embed in a summary.
+
+    Use only for a value that is known to be a cell/group/class label (never
+    for statistics).  Numeric labels are aliased at the label position instead
+    of being rewritten by a global numeric regex, so r=1/p=0 stay intact.
+    """
+    text = "" if value is None else str(value)
+    broker = getattr(ctx, "broker", None)
+    if broker is None or getattr(broker, "level", "L0") in ("schema", "L0"):
+        return text
+    if not getattr(broker, "_labels_installed", False):
+        try:
+            broker.install_label_aliases(ctx.pdf())
+        except Exception:  # noqa: BLE001 - no frame/aliases: leave text as-is
+            return broker.wire_label(text) if hasattr(broker, "wire_label") else text
+    return broker.wire_label(text) if hasattr(broker, "wire_label") else text

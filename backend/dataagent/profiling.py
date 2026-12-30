@@ -9,8 +9,12 @@ import pandas as pd
 import polars as pl
 
 from .models import ColumnProfile, Correlation, DatasetProfile, Interaction, QualityIssue
+from .levels import normalize_base_level
 
 MAX_PROFILE_ROWS = 200_000
+# Bump when the profile algorithm/output schema changes in a way that must
+# invalidate cached profiles.  R12-R4/P-05.
+PROFILE_FORMAT_VERSION = 2
 
 DATE_NAME = re.compile(
     r"(日期|时间|年月|date|_dt|time|month|year|quarter|week|created|updated|生日|birth)", re.I
@@ -478,7 +482,10 @@ def build_profile(dataset_id: str, name: str, df: pl.DataFrame) -> DatasetProfil
 
 
 def _digest_level(level: str) -> str:
-    return level if level in ("schema", "aggregate", "strict") else "aggregate"
+    # Canonicalize legacy labels at the single digest boundary.  In particular
+    # the old ``aggregate`` compatibility label used to bypass L2's raw-label
+    # anonymisation and emit original top values.  Unknown input fails closed.
+    return normalize_base_level(level)
 
 
 def build_digest(
@@ -511,7 +518,7 @@ def build_digest(
 
     rows = max(profile.rows or 0, 0)
 
-    if level == "schema":
+    if level in ("schema", "L0"):
         return {
             "dataset": {"rows": rows, "cols": profile.cols},
             "columns": [
@@ -522,14 +529,22 @@ def build_digest(
         }
 
     def coarsen(value: Any) -> Any:
-        if level == "strict" and isinstance(value, (int, float)) and not isinstance(value, bool):
+        if level in ("strict", "L1") and isinstance(value, (int, float)) and not isinstance(value, bool):
             return round_sig(float(value), 2)
         return value
 
     def top_entries(c: ColumnProfile) -> tuple[list[dict[str, Any]], int, bool]:
         """Return (entries, suppressed_count, anonymised)."""
-        if level == "strict" or not c.top_values:
+        if level in ("strict", "L1") or not c.top_values:
             return [], 0, False
+        if level == "L2":
+            # L2 is precise statistics, not original category labels (L3).
+            entries = c.top_values[:5]
+            kept = [t for t in entries if int(t.get("count", 0)) >= min_cell]
+            suppressed = len(entries) - len(kept)
+            return [
+                {"cat": f"c{i + 1}", "n": int(t["count"])} for i, t in enumerate(kept)
+            ], suppressed, True
         high_card = c.unique > 50 or (rows > 0 and c.unique / rows > 0.5)
         entries = c.top_values[:5]
         kept = [t for t in entries if int(t.get("count", 0)) >= min_cell]
@@ -542,7 +557,9 @@ def build_digest(
 
     columns: list[dict[str, Any]] = []
     for c in profile.columns:
-        if c.is_pii:
+        from .consent import is_hard_protected
+
+        if c.is_pii or is_hard_protected(c.name):
             columns.append(
                 {"name": alias(c.name), "type": "redacted", "role": c.role, "redacted": True}
             )
@@ -556,10 +573,10 @@ def build_digest(
                 for k in ("mean", "std", "min", "median", "max", "skew", "kurtosis", "iqr", "p95")
                 if getattr(c, k) is not None
             }
-            if level == "strict":
+            if level in ("strict", "L1"):
                 stats = {k: round_sig(v, 2) for k, v in stats.items()}
             item["stats"] = stats
-        if level != "strict":
+        if level not in ("strict", "L1"):
             top, suppressed, anonymised = top_entries(c)
             if top:
                 item["top"] = top
@@ -572,10 +589,12 @@ def build_digest(
             item["flags"] = flags
         columns.append(item)
 
-    pii_cols = {c.name for c in profile.columns if c.is_pii}
+    from .consent import is_hard_protected
+
+    pii_cols = {c.name for c in profile.columns if c.is_pii or is_hard_protected(c.name)}
     issues: list[dict[str, Any]] = []
     for issue in profile.issues[:10]:
-        if level == "strict":
+        if level in ("strict", "L1", "L2"):
             item: dict[str, Any] = {"code": issue.code, "severity": issue.severity}
             if issue.column:
                 item["column"] = alias(str(issue.column))
@@ -598,7 +617,7 @@ def build_digest(
     }
 
     def r2(value: Any) -> Any:
-        return round_sig(float(value), 2) if (level == "strict" and value is not None) else value
+        return round_sig(float(value), 2) if (level in ("strict", "L1") and value is not None) else value
 
     return {
         "dataset": dataset,
