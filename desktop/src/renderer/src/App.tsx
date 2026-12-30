@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertCircle, Coins, FileDown, Loader2, MessageSquarePlus, Printer, RefreshCw, Upload } from 'lucide-react'
+import { AlertCircle, Coins, FileDown, LayoutDashboard, Loader2, MessageSquarePlus, Printer, RefreshCw, Upload } from 'lucide-react'
 
 import { api, downloadNotebook, restartBackend, streamChat } from './api'
 import type {
   Artifact,
   AuditEntry,
+  ClarificationAnswer,
+  ClarificationRequest,
   CleanReport,
+  ConsentGrant,
+  ConsentMetrics,
+  ConsentRequest,
   Dataset,
   Health,
   Message,
+  PrivacyLevel,
   Profile,
   Proposal,
   Settings,
@@ -24,13 +30,17 @@ import { ProposalRail } from './components/ProposalRail'
 import { Composer } from './components/Composer'
 import { RightPanel } from './components/RightPanel'
 import { SettingsModal } from './components/SettingsModal'
+import { MemoryPanel } from './components/MemoryPanel'
+import { ConsentPanel } from './components/Consent'
 import { DataPreview } from './components/DataPreview'
 import { Modal } from './components/Modal'
 import { ChartCard, TableCard } from './components/ChartCard'
 import { DbImportModal } from './components/DbImportModal'
 import { ModelRunnerModal } from './components/ModelRunnerModal'
+import { BiWorkspace } from './components/bi/BiWorkspace'
 import type { CatalogEntry } from './lib/modelCatalog'
 import {
+  DISCLOSURE_WITHDRAWN,
   linkConversation,
   readConversation,
   removeConversation,
@@ -39,11 +49,21 @@ import {
   writeConversation
 } from './lib/conversationStore'
 
+function asPrivacyLevel(value: string | null | undefined): PrivacyLevel {
+  return value === 'L1' || value === 'L2' ? value : 'L0'
+}
+
 export default function App() {
   const { t, i18n } = useTranslation()
   const locale = i18n.language
 
   const [health, setHealth] = useState<Health | null>(null)
+  const [appInfo, setAppInfo] = useState<{
+    version: string
+    build_id: string
+    built_at: string
+    packaged: boolean
+  } | null>(null)
   const [datasets, setDatasets] = useState<Dataset[]>([])
   const [toolCount, setToolCount] = useState(0)
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -54,7 +74,10 @@ export default function App() {
   const [artifactsMap, setArtifactsMap] = useState<Record<string, Artifact>>({})
   const [usage, setUsage] = useState<Usage | null>(null)
   const [audit, setAudit] = useState<AuditEntry[]>([])
-  const [privacyLevel, setPrivacyLevel] = useState('aggregate')
+  const [privacyLevel, setPrivacyLevel] = useState<PrivacyLevel>('L0')
+  const [consentRequests, setConsentRequests] = useState<ConsentRequest[]>([])
+  const [consentGrants, setConsentGrants] = useState<ConsentGrant[]>([])
+  const [consentMetrics, setConsentMetrics] = useState<ConsentMetrics | null>(null)
 
   const [streaming, setStreaming] = useState(false)
   const [loadingDataset, setLoadingDataset] = useState(false)
@@ -63,7 +86,9 @@ export default function App() {
   const [demoBusy, setDemoBusy] = useState(false)
   const [busy, setBusy] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [memoryOpen, setMemoryOpen] = useState(false)
   const [dbOpen, setDbOpen] = useState(false)
+  const [biOpen, setBiOpen] = useState(false)
   const [runnerEntry, setRunnerEntry] = useState<CatalogEntry | null>(null)
   const [expanded, setExpanded] = useState<Artifact | null>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
@@ -84,6 +109,8 @@ export default function App() {
   const activeConversationIdRef = useRef<string | null>(null)
   const conversationSaveTimerRef = useRef<number | null>(null)
   const datasetLoadSequenceRef = useRef(0)
+  const activeGrantIdsRef = useRef<Set<string>>(new Set())
+  const consentRefreshSeqRef = useRef(0)
 
   const flushConversation = useCallback(() => {
     if (conversationSaveTimerRef.current !== null) {
@@ -118,7 +145,61 @@ export default function App() {
     setDatasets(next)
   }, [])
 
+  /**
+   * Pending requests (including their outbound preview) and grants are fetched
+   * into React state only. They are deliberately never written to the
+   * conversation store, localStorage, audit/trace output or logs.
+   */
+  const refreshConsent = useCallback(async () => {
+    const sequence = ++consentRefreshSeqRef.current
+    const [requestsResult, grantsResult, metricsResult] = await Promise.allSettled([
+      api.consentRequests(),
+      api.consentGrants(),
+      api.consentMetrics()
+    ])
+    // An older pre-approval poll must not overwrite a newer grant snapshot.
+    if (sequence !== consentRefreshSeqRef.current) return
+    if (requestsResult.status === 'fulfilled') {
+      const list = requestsResult.value.requests
+      setConsentRequests(Array.isArray(list) ? list : [])
+    }
+    if (grantsResult.status === 'fulfilled') {
+      const list = grantsResult.value.grants
+      const normalized = Array.isArray(list)
+        ? list.map((grant) => ({ ...grant, id: grant.id || grant.grant_id || '' }))
+        : []
+      const now = Date.now()
+      const activeIds = new Set(
+        normalized
+          .filter((grant) => !grant.revoked_at && Date.parse(grant.expires_at) > now)
+          .map((grant) => grant.id)
+      )
+      // A grant can disappear by explicit revocation or by server-clock expiry.
+      // In either case, erase every memory-only reply that may contain its data.
+      const withdrawn = Array.from(activeGrantIdsRef.current).some((id) => !activeIds.has(id))
+      activeGrantIdsRef.current = activeIds
+      if (withdrawn) {
+        updateMessages((previous) =>
+          previous.map((message) =>
+            message.disclosureDerived
+              ? { ...message, content: DISCLOSURE_WITHDRAWN, disclosureDerived: false }
+              : message
+          )
+        )
+      }
+      setConsentGrants(normalized)
+    }
+    if (metricsResult.status === 'fulfilled') {
+      const next = metricsResult.value.metrics
+      setConsentMetrics(next && typeof next === 'object' ? next : null)
+    }
+  }, [updateMessages])
+
   useEffect(() => () => flushConversation(), [flushConversation])
+
+  useEffect(() => {
+    if (!activeId || !profile) setBiOpen(false)
+  }, [activeId, profile])
 
   const pushToast = useCallback((message: string) => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current)
@@ -129,6 +210,7 @@ export default function App() {
   const loadDataset = useCallback(
     async (id: string) => {
       flushConversation()
+      setBiOpen(false)
       const conversationId = resolveConversationId(id, datasetsRef.current)
       const sameConversation = activeConversationIdRef.current === conversationId
       const sequence = datasetLoadSequenceRef.current + 1
@@ -253,7 +335,13 @@ export default function App() {
     try {
       const healthResult = await api.health()
       setHealth(healthResult)
-      setPrivacyLevel(healthResult.privacy_level)
+      window.desktop
+        ?.appInfo?.()
+        .then((info) => setAppInfo(info))
+        .catch(() => undefined)
+      setPrivacyLevel(asPrivacyLevel(healthResult.privacy_level))
+      // Tolerates an older backend: the consent endpoints may still be absent.
+      void refreshConsent()
       const [list, tools] = await Promise.all([api.datasets(), api.tools()])
       updateDatasets(list.datasets)
       setToolCount(tools.count)
@@ -267,7 +355,7 @@ export default function App() {
     } catch (error) {
       setBackendError((error as Error).message)
     }
-  }, [loadDataset, updateDatasets])
+  }, [loadDataset, refreshConsent, updateDatasets])
 
   useEffect(() => {
     if (bootedRef.current) return
@@ -365,27 +453,49 @@ export default function App() {
     }
   }
 
-  const send = async (text: string) => {
+  const send = async (text: string, clarification?: ClarificationAnswer) => {
     if (!activeId || streamingRef.current) return
+    const previousUser = [...messages]
+      .reverse()
+      .find((message) => message.role === 'user' && message.kind !== 'local')?.content
+    // A clarification continues the same user request; the visible bubble only
+    // shows this answer, while the engine still sees the original question.
+    const requestText = clarification && previousUser ? `${previousUser}\n${text}` : text
     const assistantId = uid()
+    const hasActiveGrant = consentGrants.some(
+      (grant) =>
+        grant.dataset_id === activeId &&
+        !grant.revoked_at &&
+        Date.parse(grant.expires_at) > Date.now()
+    )
     const history = messages
       .filter(
         (message) =>
           message.kind !== 'insights' &&
           message.kind !== 'local' &&
+          !message.disclosureDerived &&
           !message.pending &&
           !message.error
       )
-      .map((message) => ({ role: message.role, content: message.content }))
+      .map((message) => ({
+        role: message.role,
+        content: message.content,
+        contains_disclosure: false
+      }))
 
     updateMessages((previous) => [
-      ...previous.map((message) => (message.choices ? { ...message, choices: undefined } : message)),
+      ...previous.map((message) =>
+        message.choices || message.clarification
+          ? { ...message, choices: undefined, clarification: undefined }
+          : message
+      ),
       { id: uid(), role: 'user', content: text },
       {
         id: assistantId,
         role: 'assistant',
         content: '',
         pending: true,
+        disclosureDerived: hasActiveGrant,
         tools: [],
         artifactIds: []
       }
@@ -397,8 +507,18 @@ export default function App() {
     abortRef.current = controller
 
     try {
+      const conversation = activeConversationIdRef.current || ''
       await streamChat(
-        { dataset_id: activeId, message: text, history, locale },
+        {
+          dataset_id: activeId,
+          message: requestText,
+          history,
+          locale,
+          ...(conversation && /^[A-Za-z0-9_.:-]+$/.test(conversation)
+            ? { conversation_id: conversation }
+            : {}),
+          ...(clarification ? { clarification } : {})
+        },
         (event) => {
           if (event.type === 'token') {
             updateMessages((previous) =>
@@ -481,6 +601,57 @@ export default function App() {
               actual: Boolean(event.actual),
               llm_calls: event.llm_calls || 0
             })
+          } else if (event.type === 'clarification') {
+            const request = event.clarification as ClarificationRequest | undefined
+            if (request && typeof request.id === 'string' && Array.isArray(request.options)) {
+              updateMessages((previous) =>
+                previous.map((message) =>
+                  message.id === assistantId ? { ...message, clarification: request } : message
+                )
+              )
+            }
+          } else if (event.type === 'consent_request') {
+            const request = event.request as ConsentRequest | undefined
+            if (request && typeof request.id === 'string') {
+              // From the first request onward, keep this reply out of storage:
+              // a later approval may put elevated preview content into tokens.
+              updateMessages((previous) =>
+                previous.map((message) =>
+                  message.id === assistantId
+                    ? { ...message, disclosureDerived: true }
+                    : message
+                )
+              )
+              setConsentRequests((previous) => [
+                request,
+                ...previous.filter((item) => item.id !== request.id)
+              ])
+            }
+          } else if (event.type === 'consent_resolved') {
+            const nested =
+              event.request && typeof event.request === 'object'
+                ? (event.request as { id?: unknown })
+                : null
+            const requestId =
+              typeof event.request_id === 'string'
+                ? event.request_id
+                : typeof nested?.id === 'string'
+                  ? nested.id
+                  : null
+            if (requestId) {
+              setConsentRequests((previous) => previous.filter((item) => item.id !== requestId))
+            }
+            const resolved = event.request as { status?: string } | undefined
+            if (resolved?.status === 'approved') {
+              updateMessages((previous) =>
+                previous.map((message) =>
+                  message.id === assistantId
+                    ? { ...message, disclosureDerived: true }
+                    : message
+                )
+              )
+            }
+            void refreshConsent()
           } else if (event.type === 'done') {
             updateMessages((previous) =>
               previous.map((message) =>
@@ -488,7 +659,9 @@ export default function App() {
                   ? {
                       ...message,
                       content: event.message || message.content || t('chat.emptyAnswer'),
-                      pending: false
+                      pending: false,
+                      disclosureDerived:
+                        Boolean(message.disclosureDerived) || Number(event.consent_approved) > 0
                     }
                   : message
               )
@@ -538,6 +711,7 @@ export default function App() {
         .datasets()
         .then((result) => updateDatasets(result.datasets))
         .catch(() => undefined)
+      void refreshConsent()
     }
 
     const created = createdDatasetRef.current
@@ -665,7 +839,7 @@ export default function App() {
   }
 
   const handleSettingsSaved = (settings: Settings) => {
-    setPrivacyLevel(settings.privacy_level)
+    setPrivacyLevel(asPrivacyLevel(settings.privacy_level))
     setSettingsOpen(false)
     api
       .health()
@@ -684,7 +858,7 @@ export default function App() {
     pushToast(t('settings.saved'))
   }
 
-  const changePrivacy = (level: string) => {
+  const changePrivacy = (level: PrivacyLevel) => {
     setPrivacyLevel(level)
     api.updateSettings({ privacy_level: level }).catch(() => undefined)
   }
@@ -774,6 +948,10 @@ export default function App() {
           onPickModel={setRunnerEntry}
           toolCount={toolCount}
           demoBusy={demoBusy}
+          onOpenMemory={() => setMemoryOpen(true)}
+          buildLabel={`v${appInfo?.version || health?.version || '?'} · ${
+            appInfo?.packaged ? 'desktop' : 'dev'
+          } · ${health?.build_id || appInfo?.build_id || 'dev'}`}
         />
 
         <main className="flex min-w-0 flex-1 flex-col">
@@ -792,6 +970,13 @@ export default function App() {
                 demoBusy={demoBusy}
               />
             )
+          ) : biOpen ? (
+            <BiWorkspace
+              key={activeId}
+              datasetId={activeId}
+              datasetName={profile.name}
+              onClose={() => setBiOpen(false)}
+            />
           ) : (
             <>
               <div className="flex h-[50px] shrink-0 items-center justify-between gap-3 border-b border-line/70 px-6 print:hidden">
@@ -860,6 +1045,35 @@ export default function App() {
                 </div>
               </div>
 
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line/70 bg-accent-soft/55 px-6 py-1.5 print:hidden">
+                <div className="flex min-w-0 items-center gap-2 text-[11px] leading-relaxed text-ink-soft">
+                  <LayoutDashboard size={13} className="shrink-0 text-accent-deep" />
+                  <span className="truncate">
+                    {locale === 'zh'
+                      ? '交互式 BI 看板与经营报告：口径确认、筛选联动、保存重开与 A4 导出，全部在本地计算。'
+                      : 'Interactive BI dashboards and management reports with local calculation, saved views and A4 export.'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBiOpen(true)}
+                  className="flex shrink-0 items-center gap-1.5 rounded-full bg-accent-deep px-3.5 py-1.5 text-[11px] font-medium text-white shadow-sm transition hover:bg-[#2f5fc0]"
+                >
+                  <LayoutDashboard size={13} />
+                  {locale === 'zh' ? '创建看板 / 报表' : 'Create dashboard / report'}
+                </button>
+              </div>
+
+              <ConsentPanel
+                requests={consentRequests}
+                grants={consentGrants}
+                metrics={consentMetrics}
+                privacyLevel={privacyLevel}
+                locale={locale}
+                onRefresh={refreshConsent}
+                onNotice={pushToast}
+              />
+
               <div ref={scrollRef} className="chat-scroll scroll-thin min-h-0 flex-1 overflow-y-auto">
                 <div className="mx-auto max-w-[760px] space-y-8 px-7 py-8">
                   <div className="mb-2 hidden border-b border-line pb-4 print:block">
@@ -900,6 +1114,10 @@ export default function App() {
                           element.scrollIntoView({ behavior: 'smooth', block: 'center' })
                         }
                       }}
+                      onClarify={(request, answer, answerText) => {
+                        void send(answerText, answer)
+                      }}
+                      clarifying={streaming}
                     />
                   ))}
 
@@ -925,18 +1143,20 @@ export default function App() {
           )}
         </main>
 
-        <RightPanel
-          profile={profile}
-          insights={insights}
-          artifacts={artifactList}
-          locale={locale}
-          privacyLevel={privacyLevel}
-          onPrivacyChange={changePrivacy}
-          usage={usage}
-          audit={audit}
-          onExpandArtifact={setExpanded}
-          onPickModel={setRunnerEntry}
-        />
+        {!biOpen && (
+          <RightPanel
+            profile={profile}
+            insights={insights}
+            artifacts={artifactList}
+            locale={locale}
+            privacyLevel={privacyLevel}
+            onPrivacyChange={changePrivacy}
+            usage={usage}
+            audit={audit}
+            onExpandArtifact={setExpanded}
+            onPickModel={setRunnerEntry}
+          />
+        )}
       </div>
 
       {dragging && (
@@ -968,6 +1188,26 @@ export default function App() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onSaved={handleSettingsSaved}
+      />
+      <MemoryPanel
+        open={memoryOpen}
+        datasetId={activeId}
+        datasetName={profile?.name}
+        profile={profile}
+        locale={locale}
+        onClose={() => setMemoryOpen(false)}
+        onRecompute={(prompt) => {
+          setMemoryOpen(false)
+          void send(prompt)
+        }}
+        onChanged={() => {
+          if (activeId) {
+            api
+              .suggestions(activeId, locale)
+              .then((result) => setSuggestions(result.proposals))
+              .catch(() => undefined)
+          }
+        }}
       />
 
       <DbImportModal

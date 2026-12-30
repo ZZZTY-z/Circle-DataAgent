@@ -162,7 +162,35 @@ export function formatCleanReport(report: CleanReport, locale: string): string {
       case 'copy_only':
         lines.push(zh ? '- 数据本身较干净，仅创建副本' : '- Data was already clean; only a copy was created')
         break
+      case 'filter':
+        lines.push(zh ? `- 按条件筛选：保留子集，未保留 ${count} 行` : `- Filtered rows: kept subset, ${count} rows excluded`)
+        break
+      case 'select_columns':
+        lines.push(zh ? `- 选择保留 ${count} 列${names(change.columns)}` : `- Kept ${count} columns${names(change.columns)}`)
+        break
+      case 'rename_columns':
+        lines.push(zh ? `- 重命名 ${count} 列` : `- Renamed ${count} columns`)
+        break
+      case 'sort_rows':
+        lines.push(zh ? `- 按 ${count} 个键排序` : `- Sorted by ${count} key(s)`)
+        break
+      case 'compute_column':
+        lines.push(zh ? `- 计算新字段${names(change.columns)}` : `- Added computed column${names(change.columns)}`)
+        break
+      case 'cast_types':
+        lines.push(zh ? `- 转换 ${count} 列类型${names(change.columns)}` : `- Converted ${count} column types${names(change.columns)}`)
+        break
+      case 'bin_column':
+        lines.push(zh ? `- 数值分箱 ${count} 箱${names(change.columns)}` : `- Binned into ${count} bins${names(change.columns)}`)
+        break
+      case 'join':
+        lines.push(zh ? `- 多表关联，纳入 ${count} 列` : `- Joined datasets, ${count} columns added`)
+        break
+      case 'pivot':
+        lines.push(zh ? `- 生成透视汇总表（${count} 列）` : `- Built pivot summary (${count} columns)`)
+        break
       default:
+        lines.push(zh ? `- 数据处理：${change.kind}（${count}）` : `- Data operation: ${change.kind} (${count})`)
         break
     }
   }

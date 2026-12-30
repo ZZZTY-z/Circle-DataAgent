@@ -9,9 +9,10 @@ import {
   Sparkles,
   Table2
 } from 'lucide-react'
-import type { Artifact, AuditEntry, Profile, Usage } from '../types'
+import type { Artifact, AuditEntry, PrivacyLevel, Profile, Usage } from '../types'
 import { cx, nf, qualityTone, tr, typeTone } from '../lib/utils'
 import { AnalysisPanel } from './AnalysisPanel'
+import { SemanticProfilePanel } from './SemanticProfilePanel'
 import type { CatalogEntry } from '../lib/modelCatalog'
 
 interface Props {
@@ -19,20 +20,20 @@ interface Props {
   insights: { zh: string[]; en: string[] } | null
   artifacts: Artifact[]
   locale: string
-  privacyLevel: string
-  onPrivacyChange: (level: string) => void
+  privacyLevel: PrivacyLevel
+  onPrivacyChange: (level: PrivacyLevel) => void
   usage: Usage | null
   audit: AuditEntry[]
   onExpandArtifact: (artifact: Artifact) => void
   onPickModel: (entry: CatalogEntry) => void
 }
 
-type Tab = 'overview' | 'analysis' | 'charts' | 'privacy'
+type Tab = 'overview' | 'analysis' | 'charts' | 'semantics' | 'privacy'
 
-const LEVELS = [
-  { key: 'schema', label: 'privacy.schema', desc: 'privacy.schemaDesc' },
-  { key: 'aggregate', label: 'privacy.aggregate', desc: 'privacy.aggregateDesc' },
-  { key: 'strict', label: 'privacy.strict', desc: 'privacy.strictDesc' }
+const LEVELS: { key: PrivacyLevel; label: string; desc: string }[] = [
+  { key: 'L0', label: 'privacy.L0', desc: 'privacy.L0Desc' },
+  { key: 'L1', label: 'privacy.L1', desc: 'privacy.L1Desc' },
+  { key: 'L2', label: 'privacy.L2', desc: 'privacy.L2Desc' }
 ]
 
 export function RightPanel({
@@ -80,6 +81,7 @@ export function RightPanel({
             ['overview', t('panel.overview')],
             ['analysis', t('panel.analysis')],
             ['charts', t('panel.charts')],
+            ['semantics', locale === 'en' ? 'Semantics' : '语义'],
             ['privacy', t('panel.privacy')]
           ] as [Tab, string][]
         ).map(([key, label]) => (
@@ -203,7 +205,11 @@ export function RightPanel({
                     <span className="min-w-0 flex-1 truncate text-[11px] text-ink-soft">
                       {column.name}
                     </span>
-                    {column.is_pii && <Lock size={10} className="shrink-0 text-muted" />}
+                    {column.is_pii && (
+                      <span role="img" aria-label={t('panel.hiddenColumn')} title={t('panel.hiddenColumn')}>
+                        <Lock size={10} className="shrink-0 text-muted" />
+                      </span>
+                    )}
                     <span className="w-8 shrink-0 text-right text-[9.5px] tabular-nums text-muted">
                       {Math.round(column.missing * 100)}%
                     </span>
@@ -216,6 +222,10 @@ export function RightPanel({
 
         {tab === 'analysis' && (
           <AnalysisPanel profile={profile} locale={locale} onPick={onPickModel} />
+        )}
+
+        {tab === 'semantics' && (
+          <SemanticProfilePanel datasetId={profile.dataset_id} locale={locale} />
         )}
 
         {tab === 'charts' && (
@@ -284,6 +294,10 @@ export function RightPanel({
                 </button>
               ))}
             </div>
+
+            <p className="rounded-2xl border border-line bg-surface px-3 py-2 text-[10px] leading-relaxed text-muted">
+              {t('privacy.levelsNote')}
+            </p>
 
             <div className="rounded-2xl border border-line bg-surface p-3">
               <div className="flex items-center justify-between text-[11px]">

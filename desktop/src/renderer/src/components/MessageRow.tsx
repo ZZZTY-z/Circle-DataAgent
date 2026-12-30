@@ -1,10 +1,11 @@
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useTranslation } from 'react-i18next'
-import type { Artifact, Message } from '../types'
+import type { Artifact, ClarificationAnswer, ClarificationRequest, Message } from '../types'
 import { ChartCard, TableCard } from './ChartCard'
 import { ToolTimeline } from './ToolTimeline'
 import { ChoiceList } from './ChoiceList'
+import { ClarificationCard } from './ClarificationCard'
 import { cx } from '../lib/utils'
 import appMark from '../assets/app-mark.png'
 
@@ -17,6 +18,12 @@ interface Props {
   onExpandArtifact: (artifact: Artifact) => void
   onChoose: (prompt: string) => void
   onCustom: () => void
+  onClarify?: (
+    request: ClarificationRequest,
+    answer: ClarificationAnswer,
+    text: string
+  ) => void
+  clarifying?: boolean
 }
 
 export function MessageRow({
@@ -27,7 +34,9 @@ export function MessageRow({
   artifacts,
   onExpandArtifact,
   onChoose,
-  onCustom
+  onCustom,
+  onClarify,
+  clarifying
 }: Props) {
   const { t } = useTranslation()
 
@@ -125,6 +134,14 @@ export function MessageRow({
             choices={message.choices}
             onChoose={onChoose}
             onCustom={onCustom}
+          />
+        )}
+        {message.clarification && onClarify && (
+          <ClarificationCard
+            request={message.clarification}
+            locale={locale}
+            disabled={clarifying}
+            onAnswer={onClarify}
           />
         )}
       </div>

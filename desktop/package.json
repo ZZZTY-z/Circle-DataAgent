@@ -1,6 +1,6 @@
 {
   "name": "dataagent-desktop",
-  "version": "0.1.1",
+  "version": "0.2.1",
   "description": "DataAgent - privacy-first local data analysis agent",
   "main": "./out/main/index.js",
   "author": "DataAgent",
@@ -10,6 +10,7 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit",
+    "test:bi": "node --test tests/bi-charts.test.mjs tests/bi-usage.test.mjs",
     "dist": "electron-vite build && electron-builder"
   },
   "dependencies": {

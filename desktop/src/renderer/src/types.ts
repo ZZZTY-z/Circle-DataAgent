@@ -92,10 +92,40 @@ export interface Artifact {
 
 export interface Health {
   status: string
+  version?: string
+  build_id?: string
+  built_at?: string
+  packaged?: boolean
   model_configured: boolean
   model: string
   privacy_level: string
   storage: string
+}
+
+export interface MemoryItem {
+  id: string
+  text?: string
+  summary?: string
+  status?: string
+  kind?: string
+  label?: string
+  key?: string
+  value?: unknown
+  stale?: boolean
+  stale_reason?: string
+  dataset_version?: string
+  tool?: string
+  inherited?: boolean
+  [key: string]: unknown
+}
+
+export interface MemoryDoc {
+  dataset_id: string
+  current_version?: string
+  goals: MemoryItem[]
+  tasks: MemoryItem[]
+  results: MemoryItem[]
+  decisions: MemoryItem[]
 }
 
 export interface Settings {
@@ -107,6 +137,64 @@ export interface Settings {
   locale: string
   storage_dir: string
 }
+
+/** Global disclosure levels. L3/L4 exist only as per-request consent, never as a global setting. */
+export type PrivacyLevel = 'L0' | 'L1' | 'L2'
+
+/**
+ * A pending outbound-disclosure request. `preview` is the formatted JSON that
+ * would actually leave the local engine: keep it only in React memory and
+ * never persist it to localStorage, conversation history or logs.
+ */
+export interface ConsentRequest {
+  id: string
+  dataset_id: string
+  dataset_name: string
+  version: string | number
+  level: string
+  fields: string[]
+  amount: number | string | null
+  row_start: number | null
+  row_count: number | null
+  purpose: string
+  benefit: string
+  external_api: boolean
+  recipient: string
+  impact_if_denied: string
+  alternatives: string | string[] | null
+  scope: string
+  created_at: string
+  expires_at: string
+  preview: string
+  preview_sha256: string
+}
+
+export interface ConsentGrant {
+  id: string
+  /** Some early backend revisions used `grant_id`; normalized to `id` in the renderer. */
+  grant_id?: string
+  dataset_id: string
+  fields: string[]
+  level: string
+  row_start: number | null
+  row_count: number | null
+  purpose: string
+  recipient: string
+  scope: string
+  created_at: string
+  expires_at: string
+  revoked_at?: string | null
+  grant_type: string
+}
+
+export interface ConsentDecision {
+  request_id: string
+  approved: boolean
+  reason: string
+}
+
+/** Backend-defined aggregate counters; only primitive values are rendered. */
+export type ConsentMetrics = Record<string, unknown>
 
 export interface ToolState {
   id: string
@@ -129,14 +217,67 @@ export interface Choices {
   options: ChoiceOption[]
 }
 
+/** Structured, neutral clarification emitted before any data tool runs. */
+export interface ClarificationOption {
+  id: string
+  label: string
+  description: string
+}
+
+export interface ClarificationRequest {
+  id: string
+  question: string
+  why: string
+  options: ClarificationOption[]
+  allow_custom: boolean
+  allow_skip: boolean
+  allow_reject: boolean
+  neutral: boolean
+  profile_version: number
+}
+
+export interface ClarificationAnswer {
+  action: 'option' | 'custom' | 'skip' | 'reject'
+  option_id?: string
+  text?: string
+  question_id?: string
+}
+
+export interface SemanticField {
+  name: string
+  dtype: string
+  meaning: string
+  role: Role
+  status: 'confirmed' | 'inferred' | 'unknown'
+  origin: string
+  evidence: { kind: string; ref: string; note?: string }[]
+}
+
+export interface SemanticProfile {
+  version: number
+  schema_hash: string
+  schema_version: string
+  fields: SemanticField[]
+}
+
+export interface SemanticRevisionOperation {
+  action: 'confirm' | 'edit' | 'deny' | 'set_unknown'
+  name: string
+  meaning?: string
+  role?: Role
+}
+
 export interface Message {
   id: string
   role: 'user' | 'assistant'
   content: string
+  /** Reply may contain an approved L3/L4 preview: memory-only until withdrawn. */
+  disclosureDerived?: boolean
   kind?: 'insights' | 'local'
   tools?: ToolState[]
   artifactIds?: string[]
   choices?: Choices
+  clarification?: ClarificationRequest
   pending?: boolean
   error?: boolean
 }
@@ -170,7 +311,20 @@ export interface CleanReportIssue {
 }
 
 export interface CleanReport {
-  operation?: 'clean' | 'drop_columns'
+  operation?:
+    | 'clean'
+    | 'drop_columns'
+    | 'filter'
+    | 'select_columns'
+    | 'rename_columns'
+    | 'sort_rows'
+    | 'compute_column'
+    | 'cast_types'
+    | 'bin_column'
+    | 'join'
+    | 'pivot'
+    | 'aggregate'
+    | string
   quality_before: number
   quality_after: number
   quality_gain: number

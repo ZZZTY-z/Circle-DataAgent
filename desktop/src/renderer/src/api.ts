@@ -1,11 +1,20 @@
 import type {
   Artifact,
   AuditEntry,
+  ClarificationAnswer,
+  ConsentDecision,
+  ConsentGrant,
+  ConsentMetrics,
+  ConsentRequest,
   Dataset,
   Health,
+  MemoryDoc,
+  MemoryItem,
   Profile,
   Proposal,
   Settings,
+  SemanticProfile,
+  SemanticRevisionOperation,
   StreamEvent,
   Usage
 } from './types'
@@ -64,7 +73,26 @@ function headers(extra: Record<string, string> = {}): Record<string, string> {
   return out
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+/**
+ * Structured error returned by the local engine. BI validation failures carry
+ * machine-readable codes (for example `needs_remap`) that the workspace must
+ * handle without guessing from a localized message.
+ */
+export class ApiError extends Error {
+  status: number
+  code?: string
+  detail?: Record<string, unknown>
+
+  constructor(message: string, status: number, code?: string, detail?: Record<string, unknown>) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+    this.detail = detail
+  }
+}
+
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   await initBackend()
   assertBackendReady()
   const isForm = typeof FormData !== 'undefined' && init?.body instanceof FormData
@@ -77,13 +105,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
   if (!response.ok) {
     let message = response.statusText
+    let code: string | undefined
+    let detail: Record<string, unknown> | undefined
     try {
       const payload = await response.json()
-      message = payload.detail || message
+      const value = payload?.detail
+      if (value && typeof value === 'object') {
+        detail = value as Record<string, unknown>
+        code = typeof detail.code === 'string' ? detail.code : undefined
+        message = typeof detail.message === 'string' ? detail.message : code || message
+      } else if (typeof value === 'string' && value) {
+        message = value
+      }
     } catch {
       // ignore
     }
-    throw new Error(message)
+    throw new ApiError(message, response.status, code, detail)
   }
   return (await response.json()) as T
 }
@@ -156,7 +193,77 @@ export const api = {
     request<{ ok: boolean; artifact: Artifact }>(`/api/artifacts/${id}/save`, { method: 'POST' }),
   deleteDataset: (id: string) => request<{ ok: boolean }>(`/api/datasets/${id}`, { method: 'DELETE' }),
   tools: () => request<{ count: number; categories: Record<string, number> }>('/api/tools'),
-  audit: (limit = 60) => request<{ entries: AuditEntry[] }>(`/api/audit?limit=${limit}`)
+  audit: (limit = 60) => request<{ entries: AuditEntry[] }>(`/api/audit?limit=${limit}`),
+  consentRequests: () => request<{ requests: ConsentRequest[] }>('/api/consent/requests'),
+  approveConsent: (id: string, preview_sha256: string) =>
+    request<ConsentDecision>(`/api/consent/requests/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ preview_sha256 })
+    }),
+  denyConsent: (id: string, reason: string) =>
+    request<ConsentDecision>(`/api/consent/requests/${encodeURIComponent(id)}/deny`, {
+      method: 'POST',
+      body: JSON.stringify({ reason })
+    }),
+  // Include revoked/expired grants so the authorization history remains visible.
+  consentGrants: () => request<{ grants: ConsentGrant[] }>('/api/consent/grants?include_inactive=true'),
+  revokeConsentGrant: (id: string) =>
+    request<{ ok: true }>(`/api/consent/grants/${encodeURIComponent(id)}/revoke`, {
+      method: 'POST'
+    }),
+  consentMetrics: () => request<{ metrics: ConsentMetrics }>('/api/consent/metrics')
+  ,
+  memory: (datasetId: string) =>
+    request<{ memory: MemoryDoc }>(`/api/datasets/${encodeURIComponent(datasetId)}/memory`),
+  addMemoryGoal: (datasetId: string, text: string) =>
+    request<{ ok: boolean; item: MemoryItem }>(
+      `/api/datasets/${encodeURIComponent(datasetId)}/memory/goals`,
+      { method: 'POST', body: JSON.stringify({ text }) }
+    ),
+  addMemoryDecision: (datasetId: string, payload: { key: string; value: boolean; text: string }) =>
+    request<{ ok: boolean; item: MemoryItem }>(
+      `/api/datasets/${encodeURIComponent(datasetId)}/memory/decisions`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  updateMemoryItem: (
+    datasetId: string,
+    kind: 'goals' | 'decisions' | 'tasks' | 'results',
+    itemId: string,
+    changes: Record<string, unknown>
+  ) =>
+    request<{ ok: boolean; item: MemoryItem }>(
+      `/api/datasets/${encodeURIComponent(datasetId)}/memory/items/${kind}/${encodeURIComponent(itemId)}`,
+      { method: 'PATCH', body: JSON.stringify(changes) }
+    ),
+  deleteMemoryItem: (
+    datasetId: string,
+    kind: 'goals' | 'decisions' | 'tasks' | 'results',
+    itemId: string
+  ) =>
+    request<{ ok: boolean }>(
+      `/api/datasets/${encodeURIComponent(datasetId)}/memory/items/${kind}/${encodeURIComponent(itemId)}`,
+      { method: 'DELETE' }
+    ),
+  clearMemory: (datasetId: string) =>
+    request<{ ok: boolean }>(`/api/datasets/${encodeURIComponent(datasetId)}/memory`, {
+      method: 'DELETE'
+    }),
+  semanticProfile: (datasetId: string) =>
+    request<SemanticProfile>(`/api/datasets/${encodeURIComponent(datasetId)}/semantic-profile`),
+  reviseSemanticProfile: (
+    datasetId: string,
+    payload: { expected_version: number; operations: SemanticRevisionOperation[]; reason?: string }
+  ) =>
+    request<SemanticProfile>(`/api/datasets/${encodeURIComponent(datasetId)}/semantic-profile`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    }),
+  r12Skills: () =>
+    request<{ skills: Record<string, unknown>[]; grants_authority: boolean }>('/api/r12/skills'),
+  r12RunSection: (runId: string, section: 'summary' | 'ledger' | 'plan' | 'quality') =>
+    request<Record<string, unknown>>(
+      `/api/r12/runs/${encodeURIComponent(runId)}/${encodeURIComponent(section)}`
+    )
 }
 
 export async function downloadNotebook(datasetId: string): Promise<Blob> {
@@ -192,6 +299,8 @@ export async function streamChat(
     message: string
     history: { role: 'user' | 'assistant'; content: string }[]
     locale: string
+    conversation_id?: string
+    clarification?: ClarificationAnswer
   },
   onEvent: (event: StreamEvent) => void,
   signal: AbortSignal

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, Loader2, PlugZap, Wrench } from 'lucide-react'
 import { api } from '../api'
-import type { Settings } from '../types'
+import type { PrivacyLevel, Settings } from '../types'
 import { Modal } from './Modal'
 
 interface Props {
@@ -16,8 +16,14 @@ interface Form {
   model: string
   api_key: string
   temperature: number
-  privacy_level: string
+  privacy_level: PrivacyLevel
   locale: string
+}
+
+const PRIVACY_LEVELS: PrivacyLevel[] = ['L0', 'L1', 'L2']
+
+function asPrivacyLevel(value: string): PrivacyLevel {
+  return value === 'L1' || value === 'L2' ? value : 'L0'
 }
 
 const EMPTY: Form = {
@@ -25,7 +31,7 @@ const EMPTY: Form = {
   model: '',
   api_key: '',
   temperature: 0.2,
-  privacy_level: 'aggregate',
+  privacy_level: 'L0',
   locale: 'zh'
 }
 
@@ -59,7 +65,7 @@ export function SettingsModal({ open, onClose, onSaved }: Props) {
           model: settings.model,
           api_key: '',
           temperature: settings.temperature,
-          privacy_level: settings.privacy_level,
+          privacy_level: asPrivacyLevel(settings.privacy_level),
           locale: settings.locale
         })
         setHasKey(settings.has_api_key)
@@ -190,15 +196,23 @@ export function SettingsModal({ open, onClose, onSaved }: Props) {
           <Field label={t('settings.privacy')}>
             <select
               value={form.privacy_level}
-              onChange={(event) => setForm({ ...form, privacy_level: event.target.value })}
+              onChange={(event) =>
+                setForm({ ...form, privacy_level: asPrivacyLevel(event.target.value) })
+              }
               className="input"
             >
-              <option value="schema">{t('privacy.schema')}</option>
-              <option value="aggregate">{t('privacy.aggregate')}</option>
-              <option value="strict">{t('privacy.strict')}</option>
+              {PRIVACY_LEVELS.map((level) => (
+                <option key={level} value={level}>
+                  {t(`privacy.${level}`)}
+                </option>
+              ))}
             </select>
           </Field>
         </div>
+
+        <p className="rounded-xl border border-line bg-surface px-3 py-2 text-[10.5px] leading-relaxed text-muted">
+          {t('privacy.levelsNote')}
+        </p>
 
         <div className="flex items-center gap-2 rounded-xl bg-canvas/70 px-3 py-2 text-[10.5px] text-muted">
           <Wrench size={12} />

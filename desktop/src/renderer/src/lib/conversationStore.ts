@@ -2,6 +2,8 @@ import type { Dataset, Message } from '../types'
 
 const CONVERSATION_PREFIX = 'dataagent:conversation:v1:'
 const THREAD_PREFIX = 'dataagent:thread:v1:'
+export const DISCLOSURE_WITHDRAWN =
+  '[授权已撤销或过期，此前披露内容已从对话上下文中移除。 / Disclosure withdrawn; elevated content removed.]'
 
 function storage(): Storage | null {
   try {
@@ -100,7 +102,14 @@ export function readConversation(conversationId: string): Message[] | null {
 
 export function writeConversation(conversationId: string, messages: Message[]): void {
   try {
-    storage()?.setItem(`${CONVERSATION_PREFIX}${conversationId}`, JSON.stringify(messages))
+    // Replies derived from per-request L3/L4 disclosure stay in React memory
+    // only. They must never be copied into localStorage or a saved thread.
+    const persistable = messages.filter((message) => !message.disclosureDerived)
+    if (persistable.length === 0) {
+      storage()?.removeItem(`${CONVERSATION_PREFIX}${conversationId}`)
+      return
+    }
+    storage()?.setItem(`${CONVERSATION_PREFIX}${conversationId}`, JSON.stringify(persistable))
   } catch {
     // Quota or browser storage errors should not interrupt the live conversation.
   }

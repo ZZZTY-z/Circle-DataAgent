@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Boxes,
+  Brain,
   ChartBar,
   ChartColumn,
   ChartScatter,
@@ -42,6 +43,8 @@ interface Props {
   onPickModel: (entry: CatalogEntry) => void
   toolCount: number
   demoBusy?: boolean
+  buildLabel?: string
+  onOpenMemory?: () => void
 }
 
 const CATEGORY_ICONS: Record<string, LucideIcon> = {
@@ -79,7 +82,9 @@ export function Sidebar({
   onDelete,
   onPickModel,
   toolCount,
-  demoBusy
+  demoBusy,
+  buildLabel,
+  onOpenMemory
 }: Props) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language === 'en' ? 'en' : 'zh'
@@ -265,6 +270,21 @@ export function Sidebar({
           <Wrench size={12} />
           {t('nav.tools', { n: toolCount })}
         </div>
+        {onOpenMemory && (
+          <button
+            onClick={onOpenMemory}
+            disabled={!activeId}
+            className="flex w-full items-center gap-1.5 rounded-lg px-1 py-1 text-left transition hover:bg-surface hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Brain size={12} className="text-accent" />
+            {t('nav.memory')}
+          </button>
+        )}
+        {buildLabel && (
+          <div className="truncate font-mono text-[9.5px] text-muted/80" title={buildLabel}>
+            {buildLabel}
+          </div>
+        )}
       </div>
     </aside>
   )

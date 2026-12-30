@@ -12,6 +12,8 @@ extraResources:
     to: backend
   - from: build/icon.ico
     to: icon.ico
+  - from: build/build-info.json
+    to: build-info.json
 win:
   target:
     - target: nsis
