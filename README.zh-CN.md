@@ -1,360 +1,310 @@
-# DataAgent（Circle-DataAgent）— 初版中文说明
+# Circle DataAgent
 
-> **说明**：本文件是 0.1.1 初版的中文功能概览，保留作历史参考。当前实现（隐私级别与审计哈希链、62 个工具、领域推断与时间漂移、评测结果与已知限制）以英文 [README.md](README.md) 与 [evaluation/README.md](evaluation/README.md) 为准；文中的工具数量与个别隐私表述已按现状做了最小标注。
+[English](README.md) · **版本 0.2.1** · 本地优先的桌面 AI 数据分析助手
 
-**本地数据 · 云端思考。** 一个跑在自己电脑上的数据分析智能体：数据、计算、图表全部留在本机，只把统计摘要发给大模型做推理。
+Circle DataAgent 面向业务人员、数据分析师和非技术用户：在本地完成专业的数据清洗、探索分析、统计检验、机器学习、可视化、商业 BI 看板和经营报告，同时把原始数据尽可能留在本机，只向模型发送受控摘要与结构化收据。
 
-- 编排：LangGraph（本地运行）
-- 计算：pandas / polars / DuckDB / scikit-learn / statsmodels / SciPy
-- 界面：Electron + React 19 + Tailwind v4 + Plotly，中英双语
-- 模型：任意 OpenAI 兼容接口（DeepSeek / OpenAI / Kimi / 通义 / Ollama）
+产品运行时采用**单一主 Agent**；开发与验收阶段使用的产品/隐私/Token/红队/发布多 Agent 评审仅为研发流程，不是产品内部多智能体。
 
----
+> **证据边界**：本仓库所有测试、基准与截图均来自合成数据和隔离临时存储；未调用真实付费模型，未使用真实用户数据。Token 数据是离线 `tiktoken` 代理计数，不是供应商账单。
 
-## 为什么这样设计
+## 1. 项目简介与核心价值
 
-传统方案要把数据上传到云端，既贵又过不了隐私评审。这里反过来：
+- **本地优先**：筛选、清洗、关联、透视、统计、建模、图表与导出都在本机 Python 引擎执行；原始行默认不外发。
+- **可用且可审计的隐私边界**：保留 L0–L4 披露档位、逐次用户授权、拒绝/撤销、硬保护字段、小样本抑制、别名映射、审计链与 DPAPI 凭据保护。
+- **默认 L0 也能实际工作**：本地加工/出图/导出在 L0 可执行，但模型只能看到结构收据（计数、数据集 ID、列名），看不到数据值或统计量。
+- **连续分析记忆**：目标、已完成任务、用户决定（如“保留异常/长尾记录”）、结果引用与数据版本本地持久化；自动建议与 AI 主动选项统一经过记忆过滤。
+- **受控数据加工**：所有修改通过 `DatasetStore.derive()` 生成新数据集，原表不变；记录处理规则与血缘，支持重复请求复用、失败回滚和关联重复键拒绝。
+- **商业 BI 与报告**：声明式看板规格、冻结快照、统一指标口径、确定性管理层摘要和本地 A4 PDF 报告。
+- **Token 效率**：紧凑工具面、按需工具发现、分阶段建模绑定、上下文压缩与结果复用/缓存；R14 离线 E7 基准输入 Token 相对归档基线下降 **45.78%（cl100k）/ 43.13%（o200k）**。
+- **可维护交付**：构建标识包含源码内容指纹；提供发布、校验、安装与回滚脚本，支持自定义正式运行目录。
 
+## 2. 产品界面及实际功能展示
+
+以下截图均使用合成示例数据与隔离存储生成：
+
+| 首页 / 数据工作区 | 示例数据已加载 | 项目记忆面板 |
+|---|---|---|
+| ![首页](docs/screenshots/app-home.png) | ![示例数据](docs/screenshots/app-demo.png) | ![项目记忆](docs/screenshots/project-memory.png) |
+
+主要功能：
+
+- **数据导入**：CSV/TSV/TXT、Excel、Parquet、JSON/JSONL、本地数据库查询、合成示例数据。
+- **数据体检**：字段画像、质量分、缺失/重复/异常发现、清洗报告与前后质量变化。
+- **分析工具**：描述统计、分组汇总与组间比较、相关/关系检验、时间漂移、分布拟合、Bootstrap 置信区间、OLS/正则回归、树/森林/MLP、聚类、时序及模型比较。
+- **可视化**：本地 Plotly 交互图（直方图、箱线图、散点图、残差图、ROC/PR 等）；图表默认只存在于当前会话内存，点击保存才落盘或导出 PNG。
+- **BI 看板与报告**：草稿/规格校验、KPI 与同环比、趋势/贡献图、快照与追溯表、管理层摘要和本地 PDF 导出。
+- **项目记忆**：查看/编辑/删除/清空目标、任务、决定与结果引用，支持过期标记和主动重算。
+- **数据加工**：条件筛选保存子集、选列/删列/重命名、排序、计算字段、类型转换、分箱、多表关联、透视、本地 CSV/XLSX 导出。
+
+## 3. 整体系统架构图
+
+```mermaid
+flowchart LR
+    subgraph Desktop["Electron 桌面端（React + TypeScript）"]
+        UI["对话 / 选项卡片"]
+        MemoryUI["项目记忆与进度面板"]
+        BI["BI 工作区与报告预览"]
+        Preload["Preload 桥（appInfo / backend / PDF 保存）"]
+    end
+
+    subgraph Sidecar["本地 Python Sidecar（FastAPI）"]
+        API["REST / SSE API"]
+        Agent["LangGraph 分析 Agent"]
+        R12["R12 运行时：计划、合同、质量门、复用缓存"]
+        Privacy["隐私代理 + 授权管理器"]
+        Tools["工具注册表（数据/统计/ML/图表/加工/元工具）"]
+        Memory["项目记忆存储"]
+        BIEngine["BI 服务：规格、引擎、快照、报告渲染"]
+        Store["DatasetStore（Polars/Pandas + 元数据 + 血缘）"]
+        Audit["审计日志 + Trace"]
+        Vault["DPAPI 凭据库 + 本地设置"]
+    end
+
+    subgraph Local["本地资源"]
+        Data["本地数据集与产物"]
+        Model["可选 OpenAI 兼容 LLM 端点（外部，受控出口）"]
+    end
+
+    Desktop <-->|"本机 token 保护 API"| API
+    API --> Agent
+    Agent --> R12
+    R12 --> Tools
+    Tools --> Store
+    Tools --> Privacy
+    R12 --> Memory
+    API --> BIEngine
+    BIEngine --> Store
+    API --> Audit
+    API --> Vault
+    Agent -->|"仅脱敏摘要/结构收据"| Model
+    Tools --> Data
+    Privacy --> Data
 ```
-┌────────────────────────── 本地电脑 ──────────────────────────┐
-│  Electron 界面                                                │
-│      │ SSE                                                   │
-│  FastAPI sidecar (127.0.0.1 + 随机 token)                    │
-│      ├─ LangGraph 状态机：agent ⇄ tools                       │
-│      ├─ 62 个本地工具（pandas / sklearn / statsmodels）        │
-│      ├─ Plotly 图表（只回传 JSON，图片本地渲染）               │
-│      └─ Privacy Broker ──────► 云端 LLM（无状态）             │
-└───────────────────────────────────────────────────────────────┘
+
+关键模块：
+
+| 路径 | 职责 |
+|---|---|
+| `backend/dataagent/sidecar.py` | FastAPI 入口、SSE 对话流、数据集/BI/授权/记忆 API |
+| `backend/dataagent/agent/` | LangGraph 图、R12 运行时/合同/声明/质量门、提示词、LLM 封装 |
+| `backend/dataagent/tools/` | 受控工具注册与实现（数据、统计、模型、图表、加工、授权、选项） |
+| `backend/dataagent/privacy.py`、`consent.py`、`levels.py` | 隐私代理、别名映射、授权同意、L0–L4 档位 |
+| `backend/dataagent/memory.py` | 本地项目记忆、决定解析、派生继承、建议/选项过滤 |
+| `backend/dataagent/store.py` | 数据导入、版本、血缘、派生数据集、副本保留 |
+| `backend/dataagent/bi/` | 声明式 BI 规格/引擎、快照、确定性报告与 PDF HTML |
+| `backend/dataagent/semantic_profile.py`、`profiling.py` | 语义字段档案（confirmed/inferred）与数据画像/摘要 |
+| `desktop/src/main/`、`preload/` | Electron 生命周期、sidecar 启动、构建标识、本地 PDF 保存 |
+| `desktop/src/renderer/` | React 界面、对话/选项、侧边栏、记忆面板、BI 工作区/报告、国际化和图表 |
+| `scripts/` | 构建标识、PyInstaller sidecar、便携包、发布、校验、安装与回滚脚本 |
+
+## 4. AI Agent 工作流程
+
+```mermaid
+flowchart TD
+    A["用户问题 / 点击下一步选项"] --> B["任务分类 + 合同预检"]
+    B --> C{"需要澄清？"}
+    C -- 是 --> C1["展示简洁澄清，不执行工具"]
+    C -- 否 --> D["按隐私档位/请求绑定允许工具"]
+    D --> E["模型规划并调用有界本地工具"]
+    E --> F["隐私代理脱敏工具输出"]
+    F --> G["R12 观察：证据、计划步骤、记忆、去重/复用缓存"]
+    G --> H{"需要继续工具轮次？"}
+    H -- 是 --> E
+    H -- 否 --> I["生成草稿回答"]
+    I --> J["确定性质量门：数字、引用、统计极性、排名、模型、图表"]
+    J --> K{"通过？"}
+    K -- 否 --> L["基于结构化反馈修复"]
+    L --> M{"剩余修复预算？"}
+    M -- 是 --> E
+    M -- 否 --> N["安全停止/拒绝，不展示未支持的草稿"]
+    K -- 是 --> O["输出最终正文"]
+    O --> P["仅在正文验证通过后发送经记忆过滤的选项"]
 ```
 
-一次 10 步分析，外发内容通常只有 **几万 token 的统计量**；如果上传原始表，100 万行根本放不进上下文。
+- 计划不是装饰：任务合同与质量门核对引用的数值、工具、artifact 和统计结论是否来自本轮真实工具结果。
+- 模型可以提出工具调用、摘要和选项，但执行权限、隐私过滤和最终回答接受由宿主代码决定。
+- 缺少必需工具/artifact 或工具失败时诚实说明限制或安全停止，不以替代计算或自报分数冒充完成。
 
-**图片永远不发给模型。** 图表在本地渲染，模型只看到图背后的数字（偏度、p 值、R²……），这是省 token 的关键。
+## 5. 本地计算与模型协作机制
 
----
+- 模型默认只读取精简数据集卡片/摘要、已确认语义字段和脱敏工具结果；未授权的小样本原始行不进入上下文。
+- 本地 Python 完成重计算：Polars/Pandas 数据处理、SciPy/statsmodels/sklearn 统计建模、Plotly 图形生成和快照计算。
+- 工具输出经 `PrivacyBroker` 处理：分类值别名、L1 精度粗化、L2 受控聚合、小样本组抑制（`min_cell >= 5`）与硬保护字段阻断。
+- **本地计算权限与模型披露权限分离**：L0 下模型可调用允许的本地加工/出图/导出工具，但返回给模型的内容被缩减为结构收据（`local_only: true`，仅计数/ID/列名）；详细图表/表格只在本地界面展示。本地 `/run-tool` API 服务于本地桌面 UI，不作为模型披露通道。
+- 未配置模型端点时，软件可离线使用本地工具、BI 和报告；配置 OpenAI 兼容端点后才启用聊天模型，请求仅通过受控网关发送脱敏摘要/结构收据。
 
-## 快速开始（Windows）
+## 6. 隐私保护与分级授权机制
 
-### 1. 后端
+| 常驻档位 | 模型可见数据 | 本地能力 |
+|---|---|---|
+| **L0（默认）** | 仅结构/元数据；本地工具调用返回结构收据，不含数据值或统计量 | 结构工具 + 22 个本地加工/出图/导出工具 + aggregate（仅结构收据） |
+| **L1** | 受控聚合统计，带值别名/精度粗化 | 本地分析、图表、建模与 BI |
+| **L2** | 在既有作用域规则下更精确的统计摘要 | 同上，用于更完整分析 |
+| **L3 / L4** | 非常驻，只能逐次用户批准 | 批准后按最小字段/行范围披露 |
+
+保留的安全机制：
+
+- 每个模型请求服务端绑定工具集（`bound_tool_names` ∩ `effective_tool_names`）及单次运行工具预算。
+- `sql_query` 永久禁止模型调用（自由 SQL 可探测原始值）；仅内部/本地受控路径可用。
+- 披露请求需要用户在本地界面确认预览；拒绝/超时不重复申请相同范围。
+- Windows DPAPI 保护凭据；审计日志哈希链；Trace；按主体/数据版本/画像/授权分域的缓存键；派生数据重建别名并失效旧缓存。
+- 硬保护字段（密钥/支付安全码等）永不披露；PII 字段只能走显式授权路径。
+
+## 7. Token 优化原理及实验结果
+
+运行时通过以下方式降低提示成本：
+
+- 默认紧凑分析工具面 + `discover_tools` 按需加载工具组；
+- 预测建模按阶段收窄工具绑定（流程中 `12 → 26 → 26 → 4`）；
+- 精简系统提示与上下文投影，避免重复注入旧版大段规则；
+- 脱敏 schema 复用、按作用域缓存和重复工具调用去重；
+- 项目记忆只在非空时注入短结构化文本，不重复注入完整聊天历史或原始数据。
+
+**R14 E7 异构多工具离线基准**（6 轮 Q1/Q2/T/M/C/R，17 次请求，脚本化模型，真实本地工具网关）：
+
+| Tokenizer 代理 | 归档 R11 基线 | 本轮配对基线 | R14 final | 相对归档 | 相对配对 |
+|---|---:|---:|---:|---:|---:|
+| cl100k_base | 158,588 | 166,875 | **85,994** | **-45.78%** | **-48.47%** |
+| o200k_base | 137,762 | 145,378 | **78,350** | **-43.13%** | **-46.11%** |
+
+六轮 `runtime.quality.final_status` 均为 `passed`，调用次数与基线一致。以上为离线 `tiktoken` 代理计数（合成任务），**不是真实 API 账单**；真实供应商费用未知（未调用付费模型）。
+
+## 8. 数据清洗、加工与派生数据集
+
+- `quality_report` / `clean_data`：重复处理、有界缺失值处理、常量/高缺失列、异常值规则（`iqr`、`zscore`、`quantile`）及质量前后报告。
+- 所有修改操作通过 `DatasetStore.derive()` 生成**新**数据集；原数据集保持不变；元数据记录 `parent_id`、`derived_kind` 和 `derivation_rule` 血缘。
+- `filter_rows`：最多 8 个条件的 `and/or` 组合，支持 `eq/ne/gt/gte/lt/lte/between/in/not_in/contains/startswith/endswith/is_null/not_null`；空结果拒绝；相同规则重复请求复用已有子集；失败回滚。
+- `select_columns`、`drop_columns`、`rename_columns`、`sort_rows`、`compute_column`、`cast_types`、`bin_column`、`pivot_table`。
+- `join_datasets`：本地关联，强制校验右表关联键唯一（`many_to_one`），拒绝重复键以防金额重复累计。
+- `export_dataset`：导出到本地存储 `exports/` 的 CSV/XLSX，不联网。
+- 副本保留：重复清洗/删列只保留原件与最新受管副本，自动清理被取代的副本记录、Parquet、画像/产物与同目录旧副本文件。
+
+## 9. 项目记忆与连续分析
+
+`ProjectMemoryStore` 为每个数据集保存精简、脱敏的本地文档：
+
+- 项目目标、已完成任务（体检/清洗/筛选/关联等）、结果引用（工具、证据 ID、artifact、数据版本）、用户决定、派生继承与过期结果标记。
+- **决定在本地强制执行**：用户明确“保留异常/长尾记录，不删除”后记录 `keep_outliers`；聊天工具路径和直接本地工具路径都会覆盖默认 `clean_data` 异常删除/截断策略。
+- **不重复推荐**：自动建议（`filter_suggestions`）与 AI 主动 `offer_choices`（`filter_choice_options`）统一过滤：已完成体检不再推荐体检，已完成清洗或存在保留异常/全部行/跳过清洗决定时不再推荐清洗/删异常选项。
+- **过期与重算**：派生数据集继承适用的目标/决定/任务，但标记旧结果为 `stale`；数据版本变化会令旧结果过期，提示词要求说明变化与重算原因。
+- **用户可控**：桌面「项目记忆」面板展示当前数据摘要、待解决问题、目标、已完成任务、决定与结果引用，支持新增/编辑/删除/清空及对结果发起主动重算。
+- 记忆按数据集 ID/版本隔离，只作上下文，不授予工具或披露权限，不保存原始样本值或原始对话。
+
+## 10. 统计分析、机器学习与可视化
+
+- 描述统计与质量/摘要；分组比较（t/Welch/Mann-Whitney/ANOVA/Kruskal-Wallis，含效应量与事后检验）；相关/关联/关系检验；时间漂移、分布拟合、Bootstrap 置信区间。
+- OLS/正则回归诊断、树/森林/MLP、聚类、时序与模型比较，报告训练/测试/CV 指标并提示泄漏与局限。
+- 30+ 图表工具（直方图、箱线图、散点、折线、ECDF、QQ、残差、ROC、PR、校准、学习曲线、PDP、置换重要性等），Plotly 本地渲染。
+- 确定性质量门阻止无证据数值、无支持因果/统计断言、统计极性反转、粗化并列写成唯一排名、未评估模型上线结论等。
+- 图表默认只保存在会话内存；只有点击保存时才写入本地并导出 PNG，分析过程不会自动堆积图表文件。
+
+## 11. 商业 BI 看板及报告导出
+
+- **声明式看板**：`bi/spec.py` 校验看板规格（指标、图表、筛选、粒度、字段映射、报告章节），使用固定指标注册表和明确语义版本。
+- **冻结快照**：图表、KPI、同环比、贡献表与追溯信息均来自同一快照，保证看板与导出口径一致。
+- **管理层摘要**：本地确定性模板（不调用模型），在报告结论页顶部给出 KPI 数值/增长率、关注要点和限制说明。
+- **本地 PDF 导出**：Electron 主进程在隐藏窗口渲染无脚本 A4 HTML 并通过系统保存对话框写入 PDF；显式分页与表格/图表断页控制减少留白和截断。
+- **可追溯**：报告包含指标定义、筛选范围、快照 ID、数据版本和追溯行。
+
+## 12. 技术栈与项目目录
+
+**技术栈**：Electron 45 · React 19 · TypeScript · Vite/electron-vite · Tailwind CSS · Plotly.js · Python 3.12 · FastAPI · LangGraph/LangChain · Pydantic · Polars · Pandas · SciPy · statsmodels · scikit-learn · Plotly · DuckDB/PyArrow · PyInstaller · PowerShell 发布脚本。
+
+```text
+repo/
+├── backend/
+│   ├── dataagent/            # FastAPI sidecar、LangGraph Agent、隐私、记忆、工具、BI
+│   ├── tests/                # 242 项合成回归测试
+│   ├── scripts/              # 离线 mock LLM 与图表预览辅助
+│   ├── launcher.py
+│   ├── pyproject.toml
+│   └── uv.lock
+├── desktop/
+│   ├── src/main/             # Electron 主进程 + sidecar 生命周期 + PDF 保存
+│   ├── src/preload/          # 安全 context bridge
+│   ├── src/renderer/         # React 界面、记忆面板、BI、图表、i18n
+│   ├── tests/                # 前端 BI 图表/用量测试（node:test）
+│   ├── build/icon.ico        # 打包必需图标（已纳入版本管理）
+│   ├── electron-builder.yml
+│   └── package.json / package-lock.json
+├── scripts/                  # 构建标识、打包、校验、发布、安装、回滚脚本
+├── docs/                     # 截图与设计资源
+├── evaluation/               # 早期合成评测工具与文档
+├── showcase/                 # 合成运行展示
+├── README.md / README.zh-CN.md
+└── CHANGELOG.md
+```
+
+仓库卫生：本地数据（`storage/`）、虚拟环境、`node_modules`、构建输出、缓存、生成的 PyInstaller `.spec`、日志、发布 ZIP 和内部评审证据均已忽略，不进入版本库。
+
+## 13. 安装、配置、运行和测试说明
+
+**前置要求**：Windows 10/11（主要桌面目标），Python 3.12–3.13，[`uv`](https://docs.astral.sh/uv/)，Node.js 20+ 与 npm。
+
+### 从源码运行
 
 ```powershell
+git clone https://github.com/ZZZTY-z/Circle-DataAgent.git
+cd Circle-DataAgent
+
+# 后端
 cd backend
 uv sync --python 3.12
-uv run python -m dataagent.sidecar
-```
+# 可选模型配置：新建 backend/.env（切勿提交）
+#   DATAAGENT_LLM_BASE_URL=https://api.deepseek.com/v1
+#   DATAAGENT_LLM_API_KEY=your-key
+#   DATAAGENT_LLM_MODEL=deepseek-chat
+uv run python -m dataagent.sidecar     # http://127.0.0.1:8787
 
-后端只监听 `127.0.0.1:8787`。
-
-### 2. 前端
-
-```powershell
-cd desktop
-npm install
+# 桌面端（另开终端）
+cd ..\desktop
+npm ci
 npm run dev
 ```
 
-首次启动如果 Electron 二进制没有下载成功（国内网络常见）：
+不配置 API Key 时桌面可离线启动：本地工具、BI 引擎与报告可用，聊天模型相关功能提示“未配置模型”。
 
-```powershell
-$env:ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/"
-node node_modules/electron/install.js
-```
-
-或者直接运行 `scripts\dev.ps1`（会同时拉起后端和 Electron）。
-
-### 3. 配置模型
-
-打开右上角「设置」，填写：
-
-| 字段 | 示例 |
-|---|---|
-| Base URL | `https://api.deepseek.com/v1` |
-| 模型 | `deepseek-chat` |
-| API Key | `sk-...` |
-
-也可以写在 `backend/.env`（参考 `.env.example`）：
-
-```dotenv
-DATAAGENT_LLM_BASE_URL=https://api.deepseek.com/v1
-DATAAGENT_LLM_API_KEY=sk-...
-DATAAGENT_LLM_MODEL=deepseek-chat
-```
-
-**完全离线**：本地跑 Ollama，Base URL 填 `http://127.0.0.1:11434/v1`，模型填 `qwen2.5:14b`，Key 随便填。
-
-### 4. 没有 API Key 也能跑通链路
-
-仓库自带一个 OpenAI 兼容的 mock，用来验证「对话 → 工具 → 图表 → 回答」全流程：
+### 测试与生产构建
 
 ```powershell
 cd backend
-uv run python scripts/mock_llm.py
-# 另开一个终端
-$env:DATAAGENT_LLM_BASE_URL="http://127.0.0.1:8899/v1"
-$env:DATAAGENT_LLM_API_KEY="mock"
-uv run python -m dataagent.sidecar
-```
+.\.venv\Scripts\python.exe -m pytest -q          # 242 passed（R14 验证）
 
-首页点「示例数据」即可得到一份 1,800 行的合成销售数据（含故意设计的「地区 × 性别」交互效应和两个假 PII 字段）。
-
----
-
-## 隐私边界
-
-| 外发级别 | 发送内容 | 适用 |
-|---|---|---|
-| **仅结构** `schema` | 列名、类型、行数 | 字段名本身敏感 |
-| **统计摘要** `aggregate`（默认） | 分布统计、缺失率、检验结果、模型指标 | 绝大多数场景 |
-| **严格** `strict` | 列名全部别名化，数值粗化，只保留定性结论 | 高敏行业演示 |
-
-具体措施：
-
-- **PII 自动识别**：姓名 / 手机 / 邮箱 / 身份证 / 银行卡 / 地址等字段，值永远不会出现在工具返回里，列名在外发时替换为 `f1…fn` 别名，本地再映射回来。
-- **最小单元抑制**：`n < 5` 的统计对象直接标记 `suppressed`，防止反推个体。
-- **数值扰动**：所有浮点数统一 4 位有效数字。
-- **图表不外传**：只发送图背后的统计摘要。
-- **审计日志**：`storage/audit/audit-YYYYMMDD.jsonl` 记录每次外发的工具、字段名、字符数与 token 估算，不记录字段值。
-- **本地 API 防护**：仅绑定回环地址；打包模式使用每次启动随机 token；SQL 工具只允许 `SELECT/WITH`，禁止 DDL/DML 与文件读取。
-
-> 注意：自由文本里手打的姓名不会被自动识别。PII 防护针对的是数据列，不是聊天输入。
-
----
-
-## 它自己会提分析建议
-
-打开数据集后，agent 先做本地画像，然后给出建议卡。建议不是让模型瞎想，而是**本地规则引擎 + 统计检验**先算出候选，再由模型排序和写理由：
-
-- 数值列偏态 → 直方图 + Q-Q + P-P + 分布拟合
-- 数值 × 分类 → 自动选择 t / Welch / ANOVA / Mann-Whitney / Kruskal，并给效应量与事后检验
-- 数值 × 数值 → 散点 + 相关检验 + 回归 + 残差诊断
-- 时间列 → STL 分解 + ADF 平稳性 + ARIMA/ETS 预测（含 95% 区间与回测 MAPE）
-- **分类 × 分类对数值目标** → 双因素方差分析扫描交互项，显著时直接建议交叉分析
-- 有目标变量 → 回归 / 决策树 / MLP 基线对比
-
-例如示例数据会自动报出：
-
-> 检测到「地区」与「性别」对「销售额」存在交互作用（p=3.33e-33，partial η²=0.085），说明两个维度的组合效果不是简单相加，值得做交叉分析。
-
----
-
-## 清洗会真的生成副本
-
-当用户说“清洗一下”“去重”“补缺失”“生成一份干净数据”时，agent 会直接调用 `clean_data`，而不是只给方案：
-
-- 缺失率 ≤60% 的列自动填补：数值用中位数，低基数分类用众数，高基数分类填「未知」，避免用一个偶然值代替缺失
-- 缺失率 >60% 的列无法可靠分析，清洗副本中会删除并在报告里列出
-- 删除完全重复的行、删除常量列；填补缺失后如果产生新的重复行，会再执行一次去重，保证副本没有重复
-- 默认删除 |z| > 4 的异常行（可在表单里改为截断或保留）
-- **永远创建一个新数据集**，命名为「原数据集 · 清洗后」，原始数据一行都不会改
-- **副本文件会写到源文件所在目录**，命名为 `原文件名（副本）.csv`（Excel 为 `.xlsx`，Parquet/JSON 同理）；源文件不是本地文件时退回应用数据目录
-- 生成后自动切换到副本，右上角质量分和右侧画像会更新为副本的评分；左侧数据集列表也会出现新副本
-- 清洗完成后给出一份**清洗报告**：质量分前后对比、行数/列数、缺失率、重复行，以及每项处理涉及的列和数量；同时保留一张明细表
-- 高基数字段不会被自动删除（可能是客户名、产品编号），会在报告里标注为建模注意项
-- 异常值只处理画像明确标记为存在异常值的列，并且一次固定规则完成；不会再循环反复删尾，也不会把用户 ID、订单 ID 等未标记的列当异常值删掉
-- **同一原件谱系只保留原始数据集和最新一次生成的副本**：再次清洗或删列时，上一版副本的数据集记录、Parquet、画像、图表产物及同目录副本文件会自动清理；原始文件始终不动
-- 缺失值百分比图固定使用 0–100% 横轴，并在条旁显示数值，避免单列缺失率被放大成“铺满整张卡”
-- 即使数据本身很干净，也会创建一个副本
-
-## Token 用量
-
-- 顶部工具栏常驻 token 用量：显示输入+输出的总 token 数，悬停可看「输入 / 输出 / 模型调用次数」
-- 优先使用模型返回的真实 usage；流式响应没有返回 usage 时，回退为按发送字符估算并显示 `~`
-- 右侧「隐私」面板和审计记录仍保留每次外发的字符数与工具结果 token
-- 余额查询因供应商而异，目前统一显示 token 用量，不发起额外网络请求
-
-## 左侧分析工具菜单
-
-左侧数据集下方是常驻的「分析工具」导航，按使用场景分组，点击分类展开模型/图表，点击条目弹出参数表单并在本地运行：
-
-- 数据处理：质量报告、预览、缺失值分布、清洗副本、按指定列删除特征（生成副本）、分组汇总、异常值扫描
-- 描述性分析：直方图、箱线、小提琴、ECDF、分类频数、分布拟合、缺失值
-- 问卷分析：分类频数、马赛克、组间比较、关系检验、相关性
-- 综合评价：PCA、KMeans、聚类诊断、相关性
-- 差异性分析：组间比较、双因素方差、A/B 实验、均值 CI、箱线/小提琴
-- 相关性分析：相关矩阵、关系检验、散点、散点矩阵、Hexbin
-- 预测模型：OLS/Ridge/Lasso/逻辑回归、决策树/随机森林/MLP、ARIMA/ETS
-- 统计建模：回归、VIF、功效与样本量、双因素方差、分布拟合、组间比较
-- 计量经济模型：OLS、Ridge/Lasso、VIF、影响点、残差诊断
-- 医学统计模型：组间比较、双因素方差、功效、逻辑回归、ROC、校准、分布拟合
-- 机器学习分类：逻辑回归、树/森林/MLP、ROC/PR/校准、增益、学习曲线
-- 机器学习回归：线性/正则回归、树/森林/MLP、残差、影响点、PDP、排列重要性、学习曲线
-- 规划求解：预算内优选（0/1 规划）——在预算内挑出总价值最高的一组行，输出选中清单和成本—价值图
-- 研究模型可视化：残差、影响点、聚类诊断、学习曲线、PDP、排列重要性、相关矩阵、散点矩阵
-- 市场研究模型：A/B 实验、增益/提升、聚类、马赛克、桑基、分组均值、日历热力
-- 信号分析：分解、ACF/PACF、滞后、趋势、日历热力、季节子序列、ARIMA/ETS
-
-运行结果直接进入当前对话并生成图表，不经过大模型、不消耗 token；侧栏和右侧「分析」标签共用同一套参数表单。
-
-用户明确要求删除指定列/特征时，agent 调用 `drop_columns`，只移除用户点名的字段并生成新副本；原件不改，当前对话继续使用新副本。若用户只说“删一些特征”但没给列名，agent 会先列候选并请用户确认，不会擅自挑列。
-
-## 右侧分析启动器
-
-右侧「分析」标签是一个本地模型/图表目录，不经过大模型，点选即可运行：
-
-- 线性模型：OLS、Ridge、Lasso、逻辑回归
-- 非线性：决策树、随机森林、MLP
-- 时间序列：ARIMA/SARIMA、ETS
-- 无监督：KMeans、PCA
-- 图表：直方图、散点、箱线、小提琴、Q-Q、P-P、均值 CI、分组均值、相关性、残差、趋势、ACF/PACF、分解、ROC/PR/校准、增益、PDP、排列重要性、聚类诊断、影响点、马赛克、桑基、日历、季节子序列、滞后、ECDF、雨云、山脊等
-
-点击后弹出参数表单：因变量、自变量（多选）、树的数量、最大深度、叶节点样本数、正则强度、预测步数等。默认值会根据数据量、目标候选和列类型自动推荐，并在表单顶部说明推荐理由。运行结果直接进入对话并生成图表，不消耗模型 token。
-
-## 选项式交互
-
-每轮分析结束后，回答下方会出现 A/B/C 三个可点击的下一步，以及 D「自己写」：
-
-- A/B/C 由模型的 `offer_choices` 工具生成，每个选项都带完整指令，点击即执行
-- 如果模型没有主动调用，后端会用本地建议引擎补 3 个选项，保证交互入口始终存在
-- D 会聚焦输入框，让用户自由描述下一步
-
-## 图表与排版
-
-- 图表默认只在当前会话内存中临时展示，分析过程中不会自动写入磁盘；关闭应用后未保存的图表会消失
-- 只有点击图表右上角的「保存图表（PNG）」时，才会同时把图表元数据保存到本地产物目录并导出 PNG；已保存图表可在重启后恢复
-- 低饱和柔和配色：雾蓝、鼠尾草绿、陶土、藕粉、沙色，避免默认 Plotly 的高饱和色
-- 去掉图内重复标题，标题和说明交给卡片；图表画布只留数据和轻量坐标
-- 点状浅网格、无轴线、无刻度线；柱状图使用圆角，折线与拟合线使用平滑曲线
-- 字体统一为 Segoe UI Variable / 微软雅黑 UI；正文 14px、行高 1.85，卡片标题 13.5px，说明 11.5px
-- 图表卡片使用暖白渐变底、24px 圆角和柔和阴影；多面板图（残差、分解、ACF）会按内容自动加高，不会被压扁
-
-## 工具清单（初版 59 个；当前 62 个，新增 `time_drift`、`bootstrap_ci`、`compare_models`）
-
-| 分类 | 工具 |
-|---|---|
-| 数据（8） | `describe_dataset` `describe_column` `sql_query` `quality_report` `clean_data` `drop_columns` `aggregate` `preview_rows` |
-| 统计检验（9） | `compare_groups` `test_relationship` `distribution_fit` `correlation_matrix` `outlier_scan` `two_way_anova` `power_analysis` `vif_report` `ab_test` |
-| 建模（7） | `fit_regression` `train_tree` `train_forest` `train_mlp` `train_timeseries` `cluster` `pca_analysis` |
-| 图表与可解释性（33） | `plot_histogram` `plot_qq` `plot_pp` `plot_mean_ci` `plot_box` `plot_violin` `plot_ridgeline` `plot_raincloud` `plot_ecdf` `plot_scatter` `plot_hexbin` `plot_pairplot` `plot_line` `plot_lag` `plot_residual` `plot_acf_pacf` `plot_missing` `plot_grouped_means` `plot_categorical` `plot_mosaic` `plot_sankey` `plot_calendar` `plot_seasonal_subseries` `plot_decomposition` `plot_roc` `plot_pr` `plot_calibration` `plot_gain_lift` `plot_learning_curve` `plot_cluster_diagnostics` `plot_influence` `plot_pdp` `plot_permutation_importance` |
-| 规划求解（1） | `optimize_selection` |
-| 交互（1） | `offer_choices` |
-
-工具设计成「少而深」：一个 `compare_groups` 覆盖 6 种检验并自动检查前提；一个 `train_timeseries` 同时完成平稳性检验、定阶、预测、回测和两张诊断图；一个 `two_way_anova` 会直接给出交互项的 p 值与偏 η²；`plot_pdp` 用随机森林计算部分依赖与 ICE，`plot_permutation_importance` 提供模型无关的特征重要性。
-
-已自动产出的图表还包括：相关性热力图、决策树结构、特征重要性、混淆矩阵、实际-预测图、聚类 PCA 散点、训练损失曲线、时间序列分解、预测区间图、PCA 碎石图与双标图等，合计 40+ 种视觉形态。
-
----
-
-## 项目结构
-
-```
-data-agent/
-├─ backend/
-│  ├─ dataagent/
-│  │  ├─ agent/          # LangGraph 图、节点、系统提示词
-│  │  ├─ tools/          # 注册表 + 数据/统计/建模/图表/可解释性工具
-│  │  ├─ charts/         # Plotly 图工厂与统一主题
-│  │  ├─ privacy.py      # 别名映射、脱敏、审计
-│  │  ├─ profiling.py    # 数据画像、交互作用扫描
-│  │  ├─ suggestions.py  # 规则引擎：自动分析建议
-│  │  ├─ trace.py        # 工具调用轨迹（用于复现 Notebook）
-│  │  ├─ notebook.py     # .ipynb 生成器
-│  │  ├─ sidecar.py      # FastAPI + SSE + 数据库导入
-│  │  └─ store.py        # Parquet 数据集仓库
-│  ├─ scripts/mock_llm.py
-│  └─ tests/test_smoke.py
-├─ desktop/
-│  ├─ src/main/          # Electron 主进程（开发/生产启动后端）
-│  ├─ src/preload/
-│  └─ src/renderer/      # React + Tailwind + Plotly
-├─ scripts/
-│  ├─ dev.ps1
-│  ├─ build-sidecar.ps1
-│  └─ package-app.ps1
-└─ storage/              # 数据集、图表产物、审计日志（gitignore）
-```
-
----
-
-## 导出报告与复现
-
-- **导出 PDF**：点右上角「导出 PDF」，布局切换到打印友好模式（隐藏侧栏、输入框和工具时间线，保留报告头、结论、表格与全部图表），在 Electron 打印对话框里另存为 PDF。所有图表本地渲染，不依赖网络。
-- **导出 Notebook**：点「导出 Notebook」会下载一个 `.ipynb`，按顺序重放本次会话中执行过的所有本地工具调用（含参数与结果摘要），可在同一台机器上直接运行。工具调用参数记录在 `storage/traces/`，只含列名和参数，不含原始数据。
-- **测试模型连接**：设置弹窗里点「测试连接」，会用当前 Base URL / 模型 / Key 发一次最小请求并返回结果，不用先保存。
-
-## 应用图标
-
-应用图标与界面标记统一为白底黑色圆环。运行 `python scripts/make_icon.py` 会生成 Windows 多尺寸 `icon.ico`、兼容旧快捷方式的 `icon-dog.ico`、预览 PNG 和界面用的 `app-mark.png`。
-
-## 数据库接入
-
-侧栏「连接数据库」支持 SQLite / PostgreSQL / MySQL：
-
-```
-sqlite:///C:/path/to/database.db
-postgresql+psycopg://user:password@localhost:5432/dbname
-mysql+pymysql://user:password@localhost:3306/dbname
-```
-
-只允许 `SELECT` / `WITH` 查询，最多导入 100 万行，结果写入本地 Parquet，之后与文件数据集完全一样。连接错误会先做密码脱敏再显示。
-
-## 测试
-
-```powershell
-cd backend
-uv run pytest -q
-```
-
-覆盖：画像与 PII 识别、PII 问题列名别名化、交互作用检测、建议生成、SQL 白名单、组间检验、清洗与同目录副本、指定列删除与同轮数据集切换、工具调用预算与合法 JSON 截断、SARIMA 季节回测、33 类图表产物、回归 / 决策树 / 随机森林 / MLP / 时序 / 聚类 / PCA、A/B 检验、功效分析、VIF、数据库导入、Notebook 生成、A/B/C 选项工具、隐私脱敏。
-
-前端类型检查与构建：
-
-```powershell
-cd desktop
+cd ..\desktop
 npm run typecheck
+npm run test:bi                                  # 15 passed
 npm run build
 ```
 
----
+### 打包与发布脚本（Windows）
 
-## 打包
+脚本从仓库位置推导路径，不硬编码个人电脑绝对路径：
 
 ```powershell
-# 1. 先构建 Python sidecar（PyInstaller one-folder）
-powershell -ExecutionPolicy Bypass -File scripts\build-sidecar.ps1
+# 构建标识 + PyInstaller sidecar + 前端构建 + 便携 ZIP + 校验
+powershell -ExecutionPolicy Bypass -File scripts\release.ps1
 
-# 2. 默认生成免安装便携 ZIP（解压后双击 DataAgent.exe）
-powershell -ExecutionPolicy Bypass -File scripts\package-app.ps1
+# 自定义运行目录（默认：<项目上级目录>\app）
+powershell -ExecutionPolicy Bypass -File scripts\install-local.ps1 -ZipPath <zip> -AppDir <目标app目录>
 
-# 只生成未压缩的 win-unpacked 目录：
-powershell -ExecutionPolicy Bypass -File scripts\package-app.ps1 -Dir
+# 校验发布 ZIP（自动化环境无法正常 GUI 冒烟时用 -SkipGuiSmoke）
+powershell -ExecutionPolicy Bypass -File scripts\verify-release.ps1 -ZipPath <zip>
 
-# 仅在明确需要安装器时使用：
-powershell -ExecutionPolicy Bypass -File scripts\package-app.ps1 -Installer
+# 回滚到最近 backups\app-* 备份
+powershell -ExecutionPolicy Bypass -File scripts\rollback.ps1 [-AppDir <目标app目录>]
 ```
 
-产物在 `desktop/release/`：
+`release.ps1` 支持 `-SkipTests`、`-SkipBuild`、`-SkipInstall`、`-SkipGuiSmoke` 和 `-AppDir`；`install-local.ps1` 会校验 ZIP/sidecar 版本与构建标识、备份旧 app、失败回滚、更新桌面 `Circle-DataAgent.lnk` 并清理旧桌面 ZIP。也可用环境变量 `DATAAGENT_APP_DIR` 配置正式 app 目录。打包依赖 `desktop/build/icon.ico`（已纳入仓库）。
 
-- `DataAgent-0.1.1-portable-win-x64.zip`：免安装便携包；解压后双击 `DataAgent.exe`，不需要 Python、Node 或管理员权限
-- `win-unpacked\DataAgent.exe`：便携包内的启动程序；不能单独从资源目录中拎出运行
-- `-Installer` 生成 NSIS 安装器，常规打包流程默认不生成安装器
+## 14. 当前限制及未来规划
 
-程序和数据分开存放：数据集、对话、设置保存在 `%LOCALAPPDATA%\DataAgent`，移动或替换便携 ZIP 不会移动用户数据。解压后的程序目录约 1GB；便携 ZIP 的实际大小以每次构建产物为准。sidecar 日志写到 `%LOCALAPPDATA%\DataAgent\logs\sidecar.log`。
+- **真实模型验证**：CI/验收不调用真实付费模型；语义绑定、提示遵循与选项质量由确定性/脚本化测试和离线探针验证，具体线上模型表现可能不同。
+- **桌面 GUI 自动化**：已验证 Electron 启动/健康、构建标识、示例数据加载、项目记忆面板；完整的点击式流程（包括系统另存 PDF 对话框）仍需人工或后续更完整的桌面自动化。自动化 shell 的 Chromium 沙箱启动可能受运行环境影响，正式桌面双击启动建议用户确认。
+- **Token 结果口径**：E7 为离线 `tiktoken` 代理基准，不是供应商账单；真实费用未知。
+- **数据加工**：尚未单独提供 `split_dataset`（可用条件子集+补集实现）；多表关联目前仅 left/inner 且要求右表键唯一。
+- **BI**：看板规格受固定指标注册表约束；自定义指标/云共享按设计不支持。
+- **记忆过滤**：建议/选项过滤基于确定性任务类型与关键词/已完成状态，隐晦同义表述可能漏过滤。
+- **仓库不含发布二进制**：便携包由发布脚本生成，暂不发布 GitHub Release。
 
-本机已验证：PyInstaller sidecar 能独立启动并执行决策树 / SQL / 图表；Electron 打包后的应用能拉起 sidecar（随机端口）、加载界面并显示工具清单。未签名 exe 在客户机器上可能触发 SmartScreen，正式交付建议购买代码签名证书。
-
-生产模式下 Electron 主进程会自动：
-
-1. 选一个随机端口启动 sidecar；
-2. 生成随机访问 token；
-3. 轮询 `/api/health`；未就绪时在界面显示启动错误，而不是假报可用；
-4. 退出时结束 sidecar 进程。
-
----
-
-## 已知限制（下一步）
-
-- SHAP 依赖较重（numba/llvmlite），当前用「排列重要性 + PDP/ICE」覆盖模型可解释性；需要精确 Shapley 值时可作为可选扩展安装。
-- 数据库通过 SQLAlchemy 接入，SQL Server 需要额外安装 `pyodbc` 与系统 ODBC 驱动。
-- Excel 只读取第一个 sheet。
-- 300MB 以上文件建议先转 Parquet 或切分。
-- 建议排序目前是规则引擎 + 模板文案；接口已预留，可接模型做二次排序。
-- 打包已在本机验证（sidecar + 便携 ZIP + 启动界面），仍建议在干净 Windows 用户目录下做一次完整启动验收。
-
----
-
-## 安全提醒
-
-- 不要把 sidecar 暴露到 `0.0.0.0`。
-- 生产打包务必保留随机 token（主进程已实现）。
-- `sql_query` 已限制只读，但不要给不可信用户开放任意 SQL 能力。
-- 云端模型的 API Key 存在本地 `storage/settings.json`（已尝试设为仅当前用户可读），不会上传。
+**下一轮优先改进**：验证正常交互桌面启动与完整原生 PDF 流程；用结构化动作 ID 增强选项记忆过滤；补齐拆分工具有关能力与 join 语义；在受控预算/授权环境开展真实模型评估；完善代码签名与升级发布流程。
